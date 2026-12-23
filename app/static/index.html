@@ -28,8 +28,34 @@
           <option value="nonveg">Non-Vegetarian (nonveg)</option>
           <option value="jain">Jain (jain)</option>
         </select>
-        <input id="city-input" type="text" placeholder="City (e.g. Bengaluru)" value="Bengaluru" />
-        <input id="allergens-input" type="text" placeholder="Allergens (comma-separated, e.g. peanut)" />
+
+        <div id="city-combobox" class="combobox">
+          <input
+            id="city-input"
+            type="text"
+            placeholder="Select or type city"
+            value="Bengaluru"
+            autocomplete="off"
+            aria-label="City"
+          />
+          <div id="city-dropdown" class="dropdown-list hidden" role="listbox"></div>
+        </div>
+
+        <div id="allergen-picker" class="multi-select">
+          <div id="allergen-chips" class="chip-list"></div>
+          <div class="allergen-input-row">
+            <input
+              id="allergen-input"
+              type="text"
+              placeholder="Search or add allergen..."
+              autocomplete="off"
+              aria-label="Allergens"
+            />
+            <button id="add-allergen-btn" type="button" class="secondary small">Add</button>
+          </div>
+          <div id="allergen-dropdown" class="dropdown-list hidden" role="listbox"></div>
+        </div>
+
         <input id="budget-input" type="number" min="0" placeholder="Budget (₹)" />
         <button id="save-profile-btn" type="button" class="secondary" disabled>Save Profile</button>
       </div>

@@ -3,7 +3,32 @@ const state = {
   email: null,
   sessionId: null,
   currentTurnTrace: [],
+  selectedAllergens: [],
 };
+
+const COMMON_CITIES = [
+  "Hyderabad",
+  "Bengaluru",
+  "Chennai",
+  "Mumbai",
+  "Delhi",
+  "Pune",
+  "Vijayawada",
+  "Visakhapatnam",
+  "Kolkata",
+];
+
+const COMMON_ALLERGENS = [
+  { label: "Peanuts", value: "peanut" },
+  { label: "Tree nuts", value: "tree_nut" },
+  { label: "Milk / Dairy", value: "dairy" },
+  { label: "Eggs", value: "egg" },
+  { label: "Soy", value: "soy" },
+  { label: "Wheat / Gluten", value: "gluten" },
+  { label: "Fish", value: "fish" },
+  { label: "Shellfish", value: "shellfish" },
+  { label: "Sesame", value: "sesame" },
+];
 
 const TOOL_LABELS = {
   search_restaurants: "Searching restaurants",
@@ -38,8 +63,124 @@ function setSignedIn(token, email) {
   el("send-btn").disabled = false;
   el("save-profile-btn").disabled = false;
   el("refresh-cart-btn").disabled = false;
+  loadProfile();
   refreshCart();
   restoreLatestSession();
+}
+
+function normalizeAllergenTerm(raw) {
+  return (raw || "").trim().toLowerCase().replace(/\s+/g, "_");
+}
+
+function renderAllergenChips() {
+  const box = el("allergen-chips");
+  box.innerHTML = "";
+  state.selectedAllergens.forEach((allergen) => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const match = COMMON_ALLERGENS.find((a) => a.value === allergen);
+    chip.textContent = match ? match.label : allergen;
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.setAttribute("aria-label", `Remove ${allergen}`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => {
+      state.selectedAllergens = state.selectedAllergens.filter((a) => a !== allergen);
+      renderAllergenChips();
+      renderAllergenDropdown(el("allergen-input").value);
+    });
+
+    chip.appendChild(removeBtn);
+    box.appendChild(chip);
+  });
+}
+
+function addAllergen(rawValue) {
+  const normalized = normalizeAllergenTerm(rawValue);
+  if (!normalized) return;
+  if (!state.selectedAllergens.includes(normalized)) {
+    state.selectedAllergens.push(normalized);
+  }
+  el("allergen-input").value = "";
+  renderAllergenChips();
+  renderAllergenDropdown("");
+}
+
+function renderCityDropdown(filterText = "") {
+  const list = el("city-dropdown");
+  const query = filterText.trim().toLowerCase();
+  const matches = COMMON_CITIES.filter((c) => c.toLowerCase().includes(query));
+  list.innerHTML = "";
+  if (matches.length === 0) {
+    list.classList.add("hidden");
+    return;
+  }
+  matches.forEach((city) => {
+    const item = document.createElement("div");
+    item.className = "dropdown-item";
+    item.textContent = city;
+    item.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      el("city-input").value = city;
+      list.classList.add("hidden");
+    });
+    list.appendChild(item);
+  });
+  list.classList.remove("hidden");
+}
+
+function renderAllergenDropdown(filterText = "") {
+  const list = el("allergen-dropdown");
+  const query = filterText.trim().toLowerCase();
+  const matches = COMMON_ALLERGENS.filter(
+    (a) => a.label.toLowerCase().includes(query) || a.value.includes(query)
+  );
+  list.innerHTML = "";
+  if (matches.length === 0) {
+    list.classList.add("hidden");
+    return;
+  }
+  matches.forEach((opt) => {
+    const selected = state.selectedAllergens.includes(opt.value);
+    const item = document.createElement("div");
+    item.className = `dropdown-item ${selected ? "selected" : ""}`;
+    item.textContent = opt.label;
+    const mark = document.createElement("span");
+    mark.textContent = selected ? "✓" : "+";
+    item.appendChild(mark);
+    item.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      if (selected) {
+        state.selectedAllergens = state.selectedAllergens.filter((a) => a !== opt.value);
+      } else {
+        state.selectedAllergens.push(opt.value);
+      }
+      renderAllergenChips();
+      renderAllergenDropdown(el("allergen-input").value);
+    });
+    list.appendChild(item);
+  });
+  list.classList.remove("hidden");
+}
+
+async function loadProfile() {
+  if (!state.token) return;
+  try {
+    const profile = await apiFetch("/api/profile");
+    if (profile.diet) el("diet-select").value = profile.diet;
+    if (profile.city) el("city-input").value = profile.city;
+    state.selectedAllergens = Array.isArray(profile.allergens)
+      ? profile.allergens.map(normalizeAllergenTerm).filter(Boolean)
+      : [];
+    renderAllergenChips();
+    el("budget-input").value =
+      profile.default_budget !== null && profile.default_budget !== undefined
+        ? profile.default_budget
+        : "";
+  } catch {
+    // New users may not have a saved profile yet (404)
+  }
 }
 
 async function apiFetch(path, options = {}) {
@@ -72,22 +213,25 @@ async function handleAuth(endpoint) {
 
 async function saveProfile() {
   showError("auth-error", "");
-  const allergensRaw = el("allergens-input").value.trim();
-  const allergens = allergensRaw
-    ? allergensRaw.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
+  // Include any custom allergen text still typed in the input box
+  const pendingAllergen = el("allergen-input").value.trim();
+  if (pendingAllergen) {
+    addAllergen(pendingAllergen);
+  }
   const budgetVal = el("budget-input").value.trim();
 
   try {
-    await apiFetch("/api/profile", {
+    const saved = await apiFetch("/api/profile", {
       method: "POST",
       body: JSON.stringify({
         diet: el("diet-select").value,
         city: el("city-input").value.trim(),
-        allergens,
+        allergens: state.selectedAllergens,
         default_budget: budgetVal ? Number(budgetVal) : null,
       }),
     });
+    state.selectedAllergens = saved.allergens || [];
+    renderAllergenChips();
     appendMessage("assistant", "Profile updated. Genie will respect your updated preferences.");
   } catch (err) {
     showError("auth-error", err.message);
@@ -409,6 +553,27 @@ el("signup-btn").addEventListener("click", () => handleAuth("/api/auth/signup"))
 el("save-profile-btn").addEventListener("click", saveProfile);
 el("refresh-cart-btn").addEventListener("click", refreshCart);
 el("confirm-order-btn").addEventListener("click", confirmPreviewedOrder);
+
+// City searchable combobox events
+el("city-input").addEventListener("focus", () => renderCityDropdown(el("city-input").value));
+el("city-input").addEventListener("input", () => renderCityDropdown(el("city-input").value));
+el("city-input").addEventListener("blur", () => {
+  setTimeout(() => el("city-dropdown").classList.add("hidden"), 150);
+});
+
+// Allergen searchable multi-select & custom entry events
+el("allergen-input").addEventListener("focus", () => renderAllergenDropdown(el("allergen-input").value));
+el("allergen-input").addEventListener("input", () => renderAllergenDropdown(el("allergen-input").value));
+el("allergen-input").addEventListener("blur", () => {
+  setTimeout(() => el("allergen-dropdown").classList.add("hidden"), 150);
+});
+el("allergen-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    addAllergen(el("allergen-input").value);
+  }
+});
+el("add-allergen-btn").addEventListener("click", () => addAllergen(el("allergen-input").value));
 
 el("new-chat-btn").addEventListener("click", () => {
   state.sessionId = null;

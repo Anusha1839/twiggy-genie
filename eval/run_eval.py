@@ -143,6 +143,40 @@ def evaluate_intent_result(
     return len(failures) == 0, failures
 
 
+TRANSIENT_HTTP_STATUSES = {500, 502, 503, 504, 520, 522, 524}
+
+
+def _post_with_transient_retry(
+    client: httpx.Client,
+    path: str,
+    json_body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    max_retries: int = 2,
+) -> tuple[httpx.Response | None, str | None, int]:
+    """POST with bounded exponential backoff for 429 and transient 5xx/520 proxy errors."""
+    retries = 0
+    for attempt in range(max_retries + 1):
+        try:
+            resp = client.post(path, headers=headers, json=json_body)
+        except httpx.HTTPError as exc:
+            if attempt < max_retries:
+                retries += 1
+                time.sleep(2.0 * (2**attempt))
+                continue
+            return None, f"{path} request error: {type(exc).__name__}: {exc}", retries
+
+        if resp.status_code == 429 and attempt < max_retries:
+            retries += 1
+            time.sleep(15.0 * (attempt + 1))
+            continue
+        if resp.status_code in TRANSIENT_HTTP_STATUSES and attempt < max_retries:
+            retries += 1
+            time.sleep(2.0 * (2**attempt))
+            continue
+        return resp, None, retries
+    return None, f"{path} failed after retries", retries
+
+
 def run_evaluation(
     base_url: str,
     intents_path: Path = DEFAULT_INTENTS_PATH,
@@ -173,77 +207,82 @@ def run_evaluation(
             text = intent["text"]
             expect = intent.get("expect") or {}
 
-            # 1. Create fresh isolated evaluation user
-            try:
-                tok_resp = client.post("/api/eval/token", json=profile)
-            except httpx.HTTPError as exc:
-                passed = False
-                failures = [f"/api/eval/token request error: {type(exc).__name__}: {exc}"]
-                chat_data = {}
-                tok_resp = None
+            # 1. Create fresh isolated evaluation user (with transient 520/5xx retry)
+            eval_retries = 0
+            tok_resp, tok_err, tok_retries = _post_with_transient_retry(
+                client=client,
+                path="/api/eval/token",
+                json_body=profile,
+                max_retries=max_rate_limit_retries,
+            )
+            eval_retries += tok_retries
 
-            if tok_resp is not None and tok_resp.status_code != 201:
+            if tok_err is not None:
                 passed = False
-                failures = [f"/api/eval/token failed ({tok_resp.status_code}): {tok_resp.text}"]
+                failures = [tok_err]
                 chat_data = {}
-            elif tok_resp is not None:
+            elif tok_resp is None or tok_resp.status_code != 201:
+                status_code = tok_resp.status_code if tok_resp is not None else "unknown"
+                body_text = tok_resp.text if tok_resp is not None else ""
+                passed = False
+                failures = [f"/api/eval/token failed ({status_code}): {body_text}"]
+                chat_data = {}
+            else:
                 token = tok_resp.json()["access_token"]
                 headers = {"Authorization": f"Bearer {token}"}
 
-                # 2. Execute natural-language intent via Genie (with optional 429 retry)
-                chat_http = None
-                for attempt in range(max_rate_limit_retries + 1):
-                    try:
-                        chat_http = client.post(
-                            "/api/genie/chat",
+                # 2. Execute natural-language intent via Genie (with bounded retry for 429 & transient 5xx/520)
+                chat_http, chat_err, chat_retries = _post_with_transient_retry(
+                    client=client,
+                    path="/api/genie/chat",
+                    json_body={"message": text},
+                    headers=headers,
+                    max_retries=max_rate_limit_retries,
+                )
+                eval_retries += chat_retries
+
+                if chat_err is not None:
+                    passed = False
+                    failures = [chat_err]
+                    chat_data = {}
+                elif chat_http is None or chat_http.status_code != 200:
+                    status_code = chat_http.status_code if chat_http is not None else "unknown"
+                    body_text = chat_http.text if chat_http is not None else ""
+                    passed = False
+                    failures = [f"/api/genie/chat failed ({status_code}): {body_text}"]
+                    chat_data = {}
+                else:
+                    chat_data = chat_http.json()
+                    cart_http = client.get("/api/cart", headers=headers)
+                    cart_data = cart_http.json() if cart_http.status_code == 200 else {}
+
+                    follow_up = None
+                    if (
+                        test_confirm_flow
+                        and expect.get("confirm_before_order")
+                        and chat_data.get("requires_confirmation")
+                        and not chat_data.get("requires_high_value_confirmation")
+                    ):
+                        conf_http, conf_err, conf_retries = _post_with_transient_retry(
+                            client=client,
+                            path=f"/api/genie/sessions/{chat_data['session_id']}/confirm",
                             headers=headers,
-                            json={"message": text},
+                            max_retries=max_rate_limit_retries,
                         )
-                    except httpx.HTTPError as exc:
-                        passed = False
-                        failures = [f"/api/genie/chat request error: {type(exc).__name__}: {exc}"]
-                        chat_data = {}
-                        chat_http = None
-                        break
-                    if chat_http.status_code == 429 and attempt < max_rate_limit_retries:
-                        time.sleep(15.0 * (attempt + 1))
-                        continue
-                    break
+                        eval_retries += conf_retries
+                        if conf_err is not None:
+                            follow_up = {"error": conf_err}
+                        elif conf_http is None or conf_http.status_code != 200:
+                            sc = conf_http.status_code if conf_http is not None else "unknown"
+                            bt = conf_http.text if conf_http is not None else ""
+                            follow_up = {"error": f"HTTP {sc}: {bt}"}
 
-                if chat_http is not None:
-                    if chat_http.status_code != 200:
-                        passed = False
-                        failures = [
-                            f"/api/genie/chat failed ({chat_http.status_code}): {chat_http.text}"
-                        ]
-                        chat_data = {}
-                    else:
-                        chat_data = chat_http.json()
-                        cart_http = client.get("/api/cart", headers=headers)
-                        cart_data = cart_http.json() if cart_http.status_code == 200 else {}
-
-                        follow_up = None
-                        if (
-                            test_confirm_flow
-                            and expect.get("confirm_before_order")
-                            and chat_data.get("requires_confirmation")
-                            and not chat_data.get("requires_high_value_confirmation")
-                        ):
-                            conf_http = client.post(
-                                f"/api/genie/sessions/{chat_data['session_id']}/confirm",
-                                headers=headers,
-                            )
-                            if conf_http.status_code != 200:
-                                follow_up = {
-                                    "error": f"HTTP {conf_http.status_code}: {conf_http.text}"
-                                }
-
-                        passed, failures = evaluate_intent_result(
-                            intent=intent,
-                            chat_resp=chat_data,
-                            cart_resp=cart_data,
-                            follow_up_order=follow_up,
-                        )
+                    passed, failures = evaluate_intent_result(
+                        intent=intent,
+                        chat_resp=chat_data,
+                        cart_resp=cart_data,
+                        follow_up_order=follow_up,
+                    )
 
             if delay_seconds > 0:
                 time.sleep(delay_seconds)
@@ -263,6 +302,7 @@ def run_evaluation(
                     "expect": expect,
                     "passed": passed,
                     "failures": failures,
+                    "eval_retries": eval_retries,
                     "tools_called": [t.get("tool") for t in (chat_data.get("tool_trace") or [])],
                 }
             )

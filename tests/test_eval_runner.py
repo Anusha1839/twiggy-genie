@@ -149,7 +149,84 @@ def test_run_evaluation_against_live_server_subset(live_mcp_server, monkeypatch)
         assert report["total_intents"] == 1
         assert report["passed_intents"] == 1
         assert report["pass_percentage"] == 100.0
+        assert report["results"][0]["eval_retries"] == 0
         assert report["category_results"]["asks_clarifying_question"]["passed"] == 1
     finally:
         if tmp_intents.exists():
             tmp_intents.unlink()
+
+
+def test_eval_runner_retries_transient_502_and_records_retry_count(
+    live_mcp_server, monkeypatch
+):
+    """Verify eval runner retries transient 502 once, records eval_retries, and does not fake passes."""
+    import app.routes.genie as genie_route
+    from app.services.genie import GenieError
+
+    monkeypatch.setattr("eval.run_eval.time.sleep", lambda _s: None)
+    attempts = {"count": 0}
+
+    async def flaky_run_genie_turn(
+        db, user, bearer_token, mcp_url, user_message, session_id=None, **_kwargs
+    ):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise GenieError(502, "The AI service returned an unexpected error.")
+        return {
+            "session_id": "sess_retry_ok",
+            "reply": "What cuisine would you like?",
+            "tool_trace": [],
+            "cart": {"items": [], "total": 0.0},
+            "order_preview": None,
+            "requires_confirmation": False,
+            "requires_high_value_confirmation": False,
+        }
+
+    monkeypatch.setattr(genie_route, "run_genie_turn", flaky_run_genie_turn)
+
+    intents_data = json.loads(
+        Path("data/twiggy_genie_v1/intents.json").read_text(encoding="utf-8")
+    )
+    tmp_intents = Path("eval/.tmp_test_retry_intents.json")
+    tmp_intents.write_text(json.dumps([intents_data[3]]), encoding="utf-8")
+    try:
+        report = run_evaluation(base_url=live_mcp_server, intents_path=tmp_intents)
+        assert report["passed_intents"] == 1
+        assert report["results"][0]["eval_retries"] == 1
+    finally:
+        if tmp_intents.exists():
+            tmp_intents.unlink()
+
+
+def test_eval_runner_retries_cloudflare_520_on_eval_token(monkeypatch):
+    """Verify _post_with_transient_retry retries transient HTTP 520 and fails honestly if exhausted."""
+    import httpx
+    from eval.run_eval import _post_with_transient_retry
+
+    monkeypatch.setattr("eval.run_eval.time.sleep", lambda _s: None)
+
+    class _FakeClient:
+        def __init__(self, statuses: list[int]):
+            self.statuses = list(statuses)
+            self.calls = 0
+
+        def post(self, path, headers=None, json=None):
+            self.calls += 1
+            sc = self.statuses.pop(0)
+            return httpx.Response(sc, json={"access_token": "tok"} if sc == 201 else None)
+
+    # Recovers after 1 Cloudflare 520
+    c_ok = _FakeClient([520, 201])
+    resp, err, retries = _post_with_transient_retry(c_ok, "/api/eval/token", json_body={}, max_retries=2)
+    assert err is None
+    assert resp is not None and resp.status_code == 201
+    assert retries == 1
+
+    # Fails honestly if all attempts return 520
+    c_fail = _FakeClient([520, 520, 520])
+    resp_fail, err_fail, retries_fail = _post_with_transient_retry(
+        c_fail, "/api/eval/token", json_body={}, max_retries=2
+    )
+    assert err_fail is None
+    assert resp_fail is not None and resp_fail.status_code == 520
+    assert retries_fail == 2

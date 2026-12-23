@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from typing import Any, Awaitable, Callable, Optional
@@ -29,6 +30,9 @@ from app.services.guardrails import (
 
 MAX_HISTORY_MESSAGES = 20
 MAX_TOOL_ITERATIONS = 8
+_TRANSIENT_RETRY_MAX = 2
+_TRANSIENT_RETRY_BASE_SECONDS = 1.0
+logger = logging.getLogger(__name__)
 
 TOOL_LABELS: dict[str, str] = {
     "search_restaurants": "Searching restaurants",
@@ -123,6 +127,50 @@ class GenieError(Exception):
         self.status_code = status_code
         self.detail = detail
         super().__init__(detail)
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    """Return True only for transient upstream Gemini server errors (500/502/503)."""
+    if not isinstance(exc, genai_errors.APIError):
+        return False
+    code = getattr(exc, "code", None)
+    if code in {500, 502, 503}:
+        return True
+    if code in {400, 401, 403, 404, 422, 429}:
+        return False
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("internal", "unavailable", "bad gateway", "overloaded"))
+
+
+async def _generate_content_with_retry(
+    client: Any,
+    contents: list[genai_types.Content],
+    config: genai_types.GenerateContentConfig,
+) -> Any:
+    """Call Gemini generate_content with bounded exponential backoff for transient 500/502/503 errors."""
+    for attempt in range(_TRANSIENT_RETRY_MAX + 1):
+        try:
+            return await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=settings.GEMINI_MODEL,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=settings.GEMINI_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            if _is_transient_gemini_error(exc) and attempt < _TRANSIENT_RETRY_MAX:
+                delay = _TRANSIENT_RETRY_BASE_SECONDS * (2**attempt)
+                logger.warning(
+                    "Transient Gemini error (attempt %d/%d); retrying in %.1fs",
+                    attempt + 1,
+                    _TRANSIENT_RETRY_MAX + 1,
+                    delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continue
+            raise _map_gemini_exception(exc) from exc
 
 
 def _create_gemini_client() -> genai.Client:
@@ -316,7 +364,10 @@ def _build_system_instruction(
         "8. Remember restaurant/dish choices from earlier in the conversation for follow-ups "
         "like 'make it two' or 'swap this for something less spicy'.\n"
         "9. Never write '[Tool history: ...]' or fake tool-execution logs in your reply. "
-        "Always emit an actual function/tool call whenever fresh menu, cart, or order data or an action is required."
+        "Always emit an actual function/tool call whenever fresh menu, cart, or order data or an action is required.\n"
+        "10. Do not loop endlessly searching or checking menus: if a requested dish or cuisine is not found "
+        "after checking 2-3 relevant restaurants, stop calling tools, clearly state what is unavailable, "
+        "and offer the closest available alternatives from the menus you retrieved."
     )
 
 
@@ -781,17 +832,11 @@ async def run_genie_turn(
 
                     final_reply = ""
                     for _ in range(MAX_TOOL_ITERATIONS):
-                        try:
-                            response = await asyncio.wait_for(
-                                client.aio.models.generate_content(
-                                    model=settings.GEMINI_MODEL,
-                                    contents=contents,
-                                    config=config,
-                                ),
-                                timeout=settings.GEMINI_TIMEOUT_SECONDS,
-                            )
-                        except Exception as exc:
-                            raise _map_gemini_exception(exc) from exc
+                        response = await _generate_content_with_retry(
+                            client=client,
+                            contents=contents,
+                            config=config,
+                        )
 
                         function_calls = getattr(response, "function_calls", None) or []
                         if not function_calls:
@@ -831,6 +876,37 @@ async def run_genie_turn(
                         contents.append(
                             genai_types.Content(role="user", parts=response_parts)
                         )
+
+                    if not final_reply:
+                        # If tool iterations were exhausted, ask Gemini once (with tools disabled)
+                        # to summarize the gathered tool results and offer alternatives.
+                        try:
+                            summary_contents = list(contents) + [
+                                genai_types.Content(
+                                    role="user",
+                                    parts=[
+                                        genai_types.Part.from_text(
+                                            text=(
+                                                "Stop calling tools now. Based only on the tool results above, "
+                                                "respond clearly to the user: explain what was found or unavailable, "
+                                                "suggest any relevant alternatives you observed, and ask how they would like to proceed."
+                                            )
+                                        )
+                                    ],
+                                )
+                            ]
+                            summary_config = genai_types.GenerateContentConfig(
+                                system_instruction=system_instruction,
+                                temperature=0.2,
+                            )
+                            summary_resp = await _generate_content_with_retry(
+                                client=client,
+                                contents=summary_contents,
+                                config=summary_config,
+                            )
+                            final_reply = (getattr(summary_resp, "text", None) or "").strip()
+                        except Exception:
+                            final_reply = ""
 
                     if not final_reply:
                         errors = [t.get("error") for t in tool_trace if t.get("error")]

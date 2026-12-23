@@ -256,3 +256,87 @@ button.confirm-btn {
 .trace-summary.failed {
   color: #991b1b;
 }
+
+.profile-row {
+  align-items: flex-start;
+}
+
+.combobox, .multi-select {
+  position: relative;
+  min-width: 200px;
+}
+
+.multi-select {
+  min-width: 250px;
+}
+
+.allergen-input-row {
+  display: flex;
+  gap: 4px;
+}
+
+.allergen-input-row input {
+  flex: 1;
+  min-width: 150px;
+}
+
+.dropdown-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  margin-top: 2px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08);
+}
+
+.dropdown-item {
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 0.88rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.dropdown-item:hover {
+  background: #f3f4f6;
+}
+
+.dropdown-item.selected {
+  background: #fff7ed;
+  font-weight: 600;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #ffedd5;
+  color: #9a3412;
+  border: 1px solid #fdba74;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.chip button {
+  background: transparent;
+  color: #9a3412;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}

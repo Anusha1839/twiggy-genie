@@ -40,6 +40,45 @@ def test_profile_creation_and_retrieval(client):
     assert get_resp.json()["address"] == "12 MG Road, Indiranagar"
 
 
+def test_profile_custom_city_multiple_allergens_and_removal(client):
+    """Verify selecting/removing multiple allergens, custom allergens, and custom city save & restore."""
+    headers, _ = _signup_and_get_headers(client, "custom_ui@example.com")
+
+    # Save with Vijayawada + multiple standard & custom allergens
+    save1 = client.post(
+        "/api/profile",
+        headers=headers,
+        json={
+            "city": "Vijayawada",
+            "diet": "veg",
+            "allergens": ["peanut", "tree_nut", "sesame", "mustard"],
+            "default_budget": 450,
+        },
+    )
+    assert save1.status_code == 201
+    assert save1.json()["city"] == "Vijayawada"
+    assert save1.json()["allergens"] == ["peanut", "tree_nut", "sesame", "mustard"]
+
+    # Remove an allergen and enter a custom city
+    save2 = client.put(
+        "/api/profile",
+        headers=headers,
+        json={
+            "city": "Guntur",
+            "diet": "jain",
+            "allergens": ["peanut", "sesame"],
+            "default_budget": 450,
+        },
+    )
+    assert save2.status_code == 200
+
+    restored = client.get("/api/profile", headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["city"] == "Guntur"
+    assert restored.json()["diet"] == "jain"
+    assert restored.json()["allergens"] == ["peanut", "sesame"]
+
+
 def test_invalid_diet_values_rejected(client):
     headers, _ = _signup_and_get_headers(client, "diet@example.com")
 

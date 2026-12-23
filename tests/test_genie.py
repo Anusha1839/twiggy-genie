@@ -61,17 +61,32 @@ def test_web_ui_served_and_no_secrets_exposed(client):
         "tool-trace",
         "loading-indicator",
         "chat-error",
+        "city-combobox",
+        "city-dropdown",
+        "allergen-picker",
+        "allergen-chips",
+        "add-allergen-btn",
     ]:
         assert marker in html_resp.text
 
     js_resp = client.get("/static/app.js")
     assert js_resp.status_code == 200
     assert "GEMINI_API_KEY" not in js_resp.text
-    assert "restoreLatestSession" in js_resp.text
-    assert "/api/genie/sessions" in js_resp.text
-    assert "upsertTraceEntry" in js_resp.text
-    assert "/api/genie/chat/stream" in js_resp.text
-    assert "No tool calls in this turn." in js_resp.text
+    for expected_js in [
+        "restoreLatestSession",
+        "/api/genie/sessions",
+        "upsertTraceEntry",
+        "/api/genie/chat/stream",
+        "No tool calls in this turn.",
+        "COMMON_CITIES",
+        "Vijayawada",
+        "Visakhapatnam",
+        "COMMON_ALLERGENS",
+        "renderAllergenChips",
+        "loadProfile",
+        "sesame",
+    ]:
+        assert expected_js in js_resp.text
 
     css_resp = client.get("/static/style.css")
     assert css_resp.status_code == 200
@@ -1699,6 +1714,147 @@ def test_multi_turn_dish_substitution_less_spicy_jain_and_no_peanut(
         menu_dish_ids = {d["id"] for d in menu_resp["dishes"]}
         assert "D9302" in menu_dish_ids
         assert "D9303" not in menu_dish_ids
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_transient_gemini_retry_and_no_retry_on_permanent_error(
+    live_mcp_server, monkeypatch
+):
+    """Transient 502/503 Gemini errors retry safely (max 2) without duplicate tools; 403 does not retry."""
+    import app.services.genie as genie_mod
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genie_mod, "_TRANSIENT_RETRY_BASE_SECONDS", 0.0)
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "veg", "allergens": [], "city": "Bengaluru"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # 1. Transient 503 then 502 then valid tool call -> succeeds on 3rd attempt, tool runs once
+        transient_client = _SequenceGeminiClient(
+            [
+                genai_errors.APIError(503, {"error": {"message": "Service Unavailable"}}),
+                genai_errors.APIError(502, {"error": {"message": "Bad Gateway"}}),
+                _FakeResponse(
+                    function_calls=[_FakeFunctionCall("add_to_cart", {"dish_id": "D0001", "quantity": 1})]
+                ),
+                _FakeResponse(text="Added Mysore Masala Dosa after transient retry."),
+            ]
+        )
+        res = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add D0001",
+            None,
+            transient_client,
+        )
+        assert len(transient_client.calls) == 4  # 2 retries + 1 tool call + 1 final text
+        assert len(res["tool_trace"]) == 1
+        assert res["cart"]["items"][0]["quantity"] == 1
+
+        # 2. Permanent 403 error must NOT retry (called exactly once)
+        perm_client = _SequenceGeminiClient(
+            [
+                genai_errors.APIError(403, {"error": {"message": "API_KEY_INVALID"}}),
+                _FakeResponse(text="Should never be reached"),
+            ]
+        )
+        try:
+            anyio.run(
+                run_genie_turn,
+                db,
+                user,
+                token,
+                f"{live_mcp_server}/mcp",
+                "Hi",
+                None,
+                perm_client,
+            )
+            assert False, "Expected GenieError for 403"
+        except GenieError as exc:
+            assert exc.status_code == 502
+            assert len(perm_client.calls) == 1
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_tool_loop_exhaustion_produces_summary_and_alternatives(
+    live_mcp_server, monkeypatch
+):
+    """When Gemini hits MAX_TOOL_ITERATIONS searching, Genie makes one tool-free summary call instead of returning empty cart."""
+    import app.services.genie as genie_mod
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "nonveg", "allergens": [], "city": "Delhi"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # 8 tool-call iterations + 1 final tool-free summary response
+        tool_responses = [
+            _FakeResponse(
+                function_calls=[
+                    _FakeFunctionCall("search_restaurants", {"city": "Delhi", "limit": 5})
+                ]
+            )
+            for _ in range(genie_mod.MAX_TOOL_ITERATIONS)
+        ]
+        tool_responses.append(
+            _FakeResponse(
+                text="Chicken biryani is not available in Delhi, but Butter Chicken is available. Would you like to order that instead?"
+            )
+        )
+        loop_client = _SequenceGeminiClient(tool_responses)
+
+        res = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "chicken biryani for two",
+            None,
+            loop_client,
+        )
+        assert len(res["tool_trace"]) == genie_mod.MAX_TOOL_ITERATIONS
+        assert "Butter Chicken" in res["reply"]
+        assert "Would you like" in res["reply"]
+        # Final call must have tools disabled
+        assert loop_client.calls[-1]["config"].tools is None
     finally:
         try:
             next(db_gen)
