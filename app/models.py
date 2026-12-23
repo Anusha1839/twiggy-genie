@@ -258,6 +258,57 @@ class OrderConfirmation(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class ConversationSession(Base):
+    """Chat session owned by a single authenticated user."""
+
+    __tablename__ = "conversation_sessions"
+
+    id = Column(String(36), primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    pending_confirmation_id = Column(String(64), nullable=True)
+    pending_total = Column(Float, nullable=True)
+    confirmation_stage = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+    messages = relationship(
+        "ConversationMessage",
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ConversationMessage.id",
+    )
+
+
+class ConversationMessage(Base):
+    """Single message turn inside a user's conversation session."""
+
+    __tablename__ = "conversation_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(
+        String(36),
+        ForeignKey("conversation_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role = Column(String(20), nullable=False)  # "user" or "assistant"
+    content = Column(Text, nullable=False)
+    tool_trace = Column(JSON, default=list, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    session = relationship("ConversationSession", back_populates="messages")
+
+
 class OrderItem(Base):
     """Line item inside a placed order."""
 

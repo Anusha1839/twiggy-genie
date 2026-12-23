@@ -166,3 +166,21 @@ class PlaceOrderRequest(BaseModel):
 
 class AdvanceOrderStatusRequest(BaseModel):
     target_status: Optional[str] = Field(default=None, max_length=30)
+
+
+# --- Stage 3 Genie Agent Schemas ---
+
+
+class GenieChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    session_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class GenieChatResponse(BaseModel):
+    session_id: str
+    reply: str
+    tool_trace: list[dict] = Field(default_factory=list)
+    cart: dict
+    order_preview: Optional[dict] = None
+    requires_confirmation: bool = False
+    requires_high_value_confirmation: bool = False

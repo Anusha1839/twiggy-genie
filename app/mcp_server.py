@@ -6,9 +6,12 @@ from typing import Optional
 
 from fastapi import HTTPException
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.orm import Session
 
 from app.auth import decode_access_token
+from app.config import settings
 from app.database import SessionLocal
 from app.models import User
 from app.services import commerce
@@ -44,7 +47,7 @@ def _authenticate_bearer_header(auth_header: Optional[str], db: Session) -> User
     try:
         payload = decode_access_token(token)
     except HTTPException as exc:
-        raise ValueError(exc.detail) from exc
+        raise ToolError(exc.detail) from exc
 
     sub = payload.get("sub")
     if sub is None:
@@ -100,7 +103,7 @@ def search_restaurants(
             )
             return {"restaurants": restaurants, "count": len(restaurants)}
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -125,7 +128,7 @@ def get_menu(
                 exclude_allergens=exclude_allergens,
             )
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -136,7 +139,7 @@ def add_to_cart(ctx: Context, dish_id: str, quantity: int = 1) -> dict:
         try:
             return commerce.add_to_cart(db=db, user=user, dish_id=dish_id, quantity=quantity)
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -159,7 +162,7 @@ def preview_order(
                 db=db, user=user, delivery_address=delivery_address
             )
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -172,7 +175,7 @@ def place_order(ctx: Context, confirmation_id: str) -> dict:
                 db=db, user=user, confirmation_id=confirmation_id
             )
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -183,7 +186,7 @@ def track_order(ctx: Context, order_id: int) -> dict:
         try:
             return commerce.track_order(db=db, user=user, order_id=order_id)
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 @mcp.tool()
@@ -194,7 +197,7 @@ def cancel_order(ctx: Context, order_id: int) -> dict:
         try:
             return commerce.cancel_order(db=db, user=user, order_id=order_id)
         except commerce.CommerceError as exc:
-            raise ValueError(exc.detail) from exc
+            raise ToolError(exc.detail) from exc
 
 
 class BearerAuthMCPMiddleware:
@@ -232,7 +235,19 @@ class BearerAuthMCPMiddleware:
         await self.app(scope, receive, send)
 
 
+def build_mcp_transport_security() -> TransportSecuritySettings:
+    """Build DNS-rebinding-protected TransportSecuritySettings from environment config."""
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=settings.get_mcp_allowed_hosts(),
+        allowed_origins=settings.get_mcp_allowed_origins(),
+    )
+
+
 def build_mcp_http_app():
     """Build the authenticated Streamable HTTP Starlette app serving /mcp."""
-    starlette_app = mcp.streamable_http_app(streamable_http_path="/mcp")
+    starlette_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        transport_security=build_mcp_transport_security(),
+    )
     return BearerAuthMCPMiddleware(starlette_app)

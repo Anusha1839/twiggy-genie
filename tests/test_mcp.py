@@ -110,10 +110,12 @@ def test_mcp_full_authenticated_workflow(live_mcp_server):
     token_a = httpx.post(
         f"{live_mcp_server}/api/eval/token",
         json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+        timeout=15.0,
     ).json()["access_token"]
     token_b = httpx.post(
         f"{live_mcp_server}/api/eval/token",
         json={"diet": "nonveg", "allergens": [], "city": "Mumbai"},
+        timeout=15.0,
     ).json()["access_token"]
 
     async def run_flow():
@@ -159,7 +161,16 @@ def test_mcp_full_authenticated_workflow(live_mcp_server):
                     assert menu_res["restaurant"]["id"] == "R001"
                     assert len(menu_res["dishes"]) == 25
 
-                    # 4. Add D0001 to cart & view cart
+                    # 4. Peanut-containing dish (D0010) MUST be rejected by MCP add_to_cart for User A (allergens=['peanut'])
+                    peanut_err = await session.call_tool(
+                        "add_to_cart", {"dish_id": "D0010", "quantity": 1}
+                    )
+                    assert peanut_err.is_error
+                    assert "peanut" in peanut_err.content[0].text.lower()
+                    empty_cart = _parse_tool_json(await session.call_tool("view_cart", {}))
+                    assert empty_cart["items"] == []
+
+                    # Add safe dish D0001 to cart & view cart
                     await session.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": 1})
                     cart_res = _parse_tool_json(await session.call_tool("view_cart", {}))
                     assert len(cart_res["items"]) == 1

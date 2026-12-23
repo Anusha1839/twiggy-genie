@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie — AI Food Ordering</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Twiggy Genie</div>
+    <div id="auth-status" class="auth-status">Not signed in</div>
+  </header>
+
+  <main class="container">
+    <!-- Auth & Profile Section -->
+    <section id="auth-panel" class="card auth-panel">
+      <h2>Sign In or Create Account</h2>
+      <div class="auth-row">
+        <input id="email-input" type="email" placeholder="Email (e.g. student@example.com)" />
+        <input id="password-input" type="password" placeholder="Password (min 6 chars)" />
+        <button id="login-btn" type="button">Log In</button>
+        <button id="signup-btn" type="button" class="secondary">Sign Up</button>
+      </div>
+      <div class="auth-row profile-row">
+        <select id="diet-select" aria-label="Diet preference">
+          <option value="veg">Vegetarian (veg)</option>
+          <option value="nonveg">Non-Vegetarian (nonveg)</option>
+          <option value="jain">Jain (jain)</option>
+        </select>
+        <input id="city-input" type="text" placeholder="City (e.g. Bengaluru)" value="Bengaluru" />
+        <input id="allergens-input" type="text" placeholder="Allergens (comma-separated, e.g. peanut)" />
+        <input id="budget-input" type="number" min="0" placeholder="Budget (₹)" />
+        <button id="save-profile-btn" type="button" class="secondary" disabled>Save Profile</button>
+      </div>
+      <div id="auth-error" class="error-banner hidden"></div>
+    </section>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Chat Column -->
+      <section class="card chat-panel">
+        <div class="panel-header">
+          <h2>Chat with Genie</h2>
+          <button id="new-chat-btn" type="button" class="secondary small">New Chat</button>
+        </div>
+
+        <div id="chat-messages" class="chat-messages">
+          <div class="message assistant">
+            <div class="msg-role">Genie</div>
+            <div class="msg-body">Sign in above, then ask me to find restaurants, check menus, or build your order.</div>
+          </div>
+        </div>
+
+        <div id="loading-indicator" class="loading hidden">Genie is thinking...</div>
+        <div id="chat-error" class="error-banner hidden"></div>
+
+        <form id="chat-form" class="chat-form">
+          <input
+            id="chat-input"
+            type="text"
+            placeholder="Ask Genie (e.g. Find vegetarian restaurants in Bengaluru under ₹300)"
+            autocomplete="off"
+            disabled
+          />
+          <button id="send-btn" type="submit" disabled>Send</button>
+        </form>
+      </section>
+
+      <!-- Side Column: Trace, Cart, Order Preview -->
+      <aside class="side-column">
+        <section class="card">
+          <div class="panel-header">
+            <h2>Cart</h2>
+            <button id="refresh-cart-btn" type="button" class="secondary small" disabled>Refresh</button>
+          </div>
+          <div id="cart-content" class="cart-content empty-state">Your cart is empty.</div>
+        </section>
+
+        <section id="preview-card" class="card hidden">
+          <h2>Order Preview</h2>
+          <div id="preview-content"></div>
+          <button id="confirm-order-btn" type="button" class="confirm-btn">
+            Confirm &amp; Place Order
+          </button>
+        </section>
+
+        <section class="card">
+          <h2>Tool-Call Trace</h2>
+          <div id="tool-trace" class="tool-trace empty-state">No tool calls yet.</div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

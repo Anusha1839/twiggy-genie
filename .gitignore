@@ -9,6 +9,8 @@ env/
 # Environment & local databases
 .env
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
@@ -18,3 +20,5 @@ env/
 htmlcov/
 .vscode/
 .idea/
+.neon
+eval/eval_report.json

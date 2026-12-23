@@ -21,6 +21,7 @@ from app.models import (
     UserProfile,
 )
 from app.services.eta import calculate_delivery_eta
+from app.services.guardrails import check_allergen_compatibility, normalize_allergen_set
 
 ORDER_LIFECYCLE = [
     "PLACED",
@@ -187,6 +188,7 @@ def get_menu(
     jain_only: Optional[bool] = None,
     max_price: Optional[float] = None,
     exclude_allergens: Optional[list[str]] = None,
+    user: Optional[User] = None,
 ) -> dict:
     """Return restaurant info and its filtered menu dishes."""
     restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
@@ -196,7 +198,12 @@ def get_menu(
     if max_price is not None and max_price < 0:
         raise CommerceError(422, "max_price must be non-negative")
 
-    excluded = {a.strip().lower() for a in (exclude_allergens or []) if a.strip()}
+    excluded = normalize_allergen_set(exclude_allergens)
+    if user is not None:
+        profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
+        if profile is not None and profile.allergens:
+            excluded |= normalize_allergen_set(profile.allergens)
+
     dishes = []
     for dish in sorted(restaurant.dishes, key=lambda d: d.id):
         if veg_only and dish.veg_type != "veg":
@@ -205,7 +212,7 @@ def get_menu(
             continue
         if max_price is not None and dish.price > max_price:
             continue
-        dish_allergens = {a.lower() for a in (dish.allergens or [])}
+        dish_allergens = normalize_allergen_set(dish.allergens or [])
         if excluded and (dish_allergens & excluded):
             continue
         dishes.append(
@@ -299,6 +306,12 @@ def add_to_cart(db: Session, user: User, dish_id: str, quantity: int = 1) -> dic
             400,
             f"Restaurant '{dish.restaurant_id}' is currently closed and cannot accept orders",
         )
+
+    profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
+    if profile is not None and profile.allergens:
+        allergen_err = check_allergen_compatibility(dish, profile.allergens)
+        if allergen_err:
+            raise CommerceError(400, allergen_err)
 
     cart = _get_or_create_cart(db, user)
     existing_items = db.query(CartItem).filter(CartItem.cart_id == cart.id).all()

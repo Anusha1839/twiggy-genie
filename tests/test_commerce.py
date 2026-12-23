@@ -236,3 +236,101 @@ def test_order_confirmation_safety_and_lifecycle(client, db_session):
     # Cannot cancel once DELIVERED
     late_cancel = client.post(f"/api/orders/{order_id}/cancel", headers=headers_a)
     assert late_cancel.status_code == 400
+
+
+def test_peanut_allergy_rejected_in_commerce_service_and_rest_cart(client, db_session):
+    """Verify direct commerce.add_to_cart and REST POST /api/cart/items block peanut dishes without modifying cart."""
+    import pytest
+    from app.models import User, UserProfile
+    from app.services import commerce
+
+    _seed_sample_commerce_data(db_session)
+    # Add a peanut-containing dish to R001
+    peanut_dish = Dish(
+        id="D0010",
+        restaurant_id="R001",
+        name="Lemon Rice (Regular)",
+        veg_type="veg",
+        jain_friendly=False,
+        spice_level=2,
+        allergens=["peanut"],
+        price=180,
+        prep_minutes=12,
+        rating=4.3,
+    )
+    db_session.add(peanut_dish)
+    db_session.commit()
+
+    headers = _get_auth_headers(client, "peanut_rest@example.com")
+    # Save profile with plural 'peanuts'
+    prof_resp = client.post(
+        "/api/profile",
+        headers=headers,
+        json={"diet": "veg", "allergens": ["peanuts"], "city": "Bengaluru"},
+    )
+    assert prof_resp.status_code == 201
+    user = db_session.query(User).filter(User.email == "peanut_rest@example.com").first()
+
+    # 1. Direct commerce service call rejects peanut dish and leaves cart empty
+    with pytest.raises(commerce.CommerceError) as exc_info:
+        commerce.add_to_cart(db_session, user, "D0010", quantity=1)
+    assert exc_info.value.status_code == 400
+    assert "peanut" in exc_info.value.detail.lower()
+    assert commerce.view_cart(db_session, user)["items"] == []
+
+    # 2. REST POST /api/cart/items rejects peanut dish and leaves cart empty
+    bad_resp = client.post(
+        "/api/cart/items",
+        json={"dish_id": "D0010", "quantity": 1},
+        headers=headers,
+    )
+    assert bad_resp.status_code == 400
+    assert "peanut" in bad_resp.json()["detail"].lower()
+    assert client.get("/api/cart", headers=headers).json()["items"] == []
+
+    # 3. Safe dish (D0001, allergens=[]) succeeds
+    ok_resp = client.post(
+        "/api/cart/items",
+        json={"dish_id": "D0001", "quantity": 1},
+        headers=headers,
+    )
+    assert ok_resp.status_code == 201
+    assert [i["dish_id"] for i in ok_resp.json()["items"]] == ["D0001"]
+
+    # 4. Subsequent peanut-dish attempt leaves existing safe cart unchanged
+    bad_after = client.post(
+        "/api/cart/items",
+        json={"dish_id": "D0010", "quantity": 1},
+        headers=headers,
+    )
+    assert bad_after.status_code == 400
+    final_cart = client.get("/api/cart", headers=headers).json()
+    assert [i["dish_id"] for i in final_cart["items"]] == ["D0001"]
+    assert final_cart["items"][0]["quantity"] == 1
+
+
+def test_cart_fingerprint_mismatch_rejected(client, db_session):
+    """Verify place_order rejects an unused confirmation_id if the cart fingerprint changed."""
+    import pytest
+    from app.models import Cart, CartItem, User
+    from app.services import commerce
+
+    _seed_sample_commerce_data(db_session)
+    headers = _get_auth_headers(client, "fingerprint@example.com")
+    user = db_session.query(User).filter(User.email == "fingerprint@example.com").first()
+
+    client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers)
+    prev = client.post("/api/orders/preview", json={}, headers=headers)
+    assert prev.status_code == 200
+    conf_id = prev.json()["confirmation_id"]
+
+    # Mutate cart item directly in DB without marking OrderConfirmation.is_used = True
+    cart = db_session.query(Cart).filter(Cart.user_id == user.id).first()
+    cart_item = db_session.query(CartItem).filter(CartItem.cart_id == cart.id).first()
+    cart_item.quantity = 2
+    db_session.commit()
+
+    with pytest.raises(commerce.CommerceError) as exc_info:
+        commerce.place_order(db_session, user, conf_id)
+    assert exc_info.value.status_code == 400
+    assert "cart has changed" in exc_info.value.detail.lower()
