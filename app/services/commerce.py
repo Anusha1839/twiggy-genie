@@ -580,8 +580,8 @@ def place_order(db: Session, user: User, confirmation_id: str) -> dict:
                 unit_price=dish.price,
             )
         )
-        db.delete(ci)
 
+    db.query(CartItem).filter(CartItem.cart_id == cart.id).delete(synchronize_session=False)
     cart.restaurant_id = None
     db.commit()
     db.refresh(order)

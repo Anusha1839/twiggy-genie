@@ -518,7 +518,7 @@ function upsertTraceEntry(entry) {
 async function refreshCart() {
   if (!state.token) return;
   try {
-    const cart = await apiFetch("/api/cart");
+    const cart = await apiFetch("/api/cart", { cache: "no-store" });
     renderCart(cart);
   } catch (err) {
     showError("chat-error", err.message);
@@ -581,9 +581,16 @@ function showOrderSuccessBanner(data) {
     (t) => t && t.tool === "place_order" && t.status === "success"
   );
   const summary = (placeEntry && placeEntry.summary) || "";
-  const idMatch = (data.reply || summary).match(/order\s*#?\s*(\d+)/i);
+  const combined = `${data.reply || ""} ${summary}`;
+  const idMatch = combined.match(/order\s*#?\s*(\d+)/i);
+  const totalMatch = combined.match(/₹\s*([\d,]+(?:\.\d{1,2})?)/);
+  const statusMatch = combined.match(/status:\s*([A-Z_]+)/i);
+
   const orderLabel = idMatch ? `Order #${idMatch[1]}` : "Order";
-  banner.textContent = `${orderLabel} placed successfully!`;
+  const parts = [`${orderLabel} placed successfully!`];
+  if (totalMatch) parts.push(`Total: ₹${totalMatch[1]}`);
+  if (statusMatch) parts.push(`Status: ${statusMatch[1].toUpperCase()}`);
+  banner.textContent = parts.join(" | ");
   banner.classList.remove("hidden");
 }
 

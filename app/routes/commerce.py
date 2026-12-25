@@ -93,6 +93,7 @@ def get_cart(
     db: Session = Depends(get_db),
 ) -> dict:
     """View the logged-in user's cart."""
+    db.expire_all()
     return commerce.view_cart(db=db, user=current_user)
 
 

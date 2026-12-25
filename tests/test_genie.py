@@ -2330,6 +2330,9 @@ def test_frontend_order_placement_ui_sync_guards(live_mcp_server):
         "state.isSending",
         'content.innerHTML = ""',
         "btn.disabled = true",
+        'cache: "no-store"',
+        "Total: ₹",
+        "Status:",
     ):
         assert snippet in js
 
@@ -2389,6 +2392,15 @@ def test_confirm_button_and_failed_placement_cart_preservation(live_mcp_server, 
         db.commit()
 
         with httpx.Client(base_url=live_mcp_server, timeout=15.0) as client:
+            # Create a second user with an item in their own cart to verify isolation
+            tok_b, _ = _create_eval_user(
+                live_mcp_server,
+                {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+            )
+            headers_b = {"Authorization": f"Bearer {tok_b}"}
+            b_add = client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers_b)
+            assert b_add.status_code == 201
+
             headers = {"Authorization": f"Bearer {token}"}
             fail_resp = client.post(
                 f"/api/genie/sessions/{r1['session_id']}/confirm",
@@ -2414,6 +2426,18 @@ def test_confirm_button_and_failed_placement_cart_preservation(live_mcp_server, 
             assert ok_data["order_preview"] is None
             assert ok_data["requires_confirmation"] is False
             assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+
+            # GET /api/cart (Refresh button endpoint) returns empty cart for user A
+            cart_after = client.get("/api/cart", headers=headers)
+            assert cart_after.status_code == 200
+            assert cart_after.json()["items"] == []
+            assert cart_after.json()["restaurant_id"] is None
+            assert cart_after.json()["total"] == 0.0
+
+            # User B's cart remains unaffected
+            b_cart = client.get("/api/cart", headers=headers_b)
+            assert b_cart.status_code == 200
+            assert len(b_cart.json()["items"]) == 1
 
             # Repeated click on confirm endpoint cannot create a duplicate order
             dup_resp = client.post(
