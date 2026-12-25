@@ -257,13 +257,40 @@ button.confirm-btn {
   color: #991b1b;
 }
 
+.auth-panel, .profile-row {
+  overflow: visible;
+}
+
 .profile-row {
   align-items: flex-start;
 }
 
 .combobox, .multi-select {
   position: relative;
-  min-width: 200px;
+  min-width: 210px;
+}
+
+.combobox-input-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.combobox-input-row input {
+  flex: 1;
+  min-width: 165px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.combobox-toggle {
+  padding: 0 10px;
+  background: #f3f4f6;
+  color: #374151;
+  border: 1px solid #d1d5db;
+  border-left: none;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  font-size: 0.85rem;
 }
 
 .multi-select {
@@ -285,7 +312,7 @@ button.confirm-btn {
   top: 100%;
   left: 0;
   right: 0;
-  z-index: 20;
+  z-index: 100;
   background: #ffffff;
   border: 1px solid #d1d5db;
   border-radius: 6px;

@@ -30,14 +30,23 @@
         </select>
 
         <div id="city-combobox" class="combobox">
-          <input
-            id="city-input"
-            type="text"
-            placeholder="Select or type city"
-            value="Bengaluru"
-            autocomplete="off"
-            aria-label="City"
-          />
+          <div class="combobox-input-row">
+            <input
+              id="city-input"
+              type="text"
+              placeholder="Select or type city"
+              value="Bengaluru"
+              autocomplete="off"
+              aria-label="City"
+            />
+            <button
+              id="city-toggle-btn"
+              type="button"
+              class="combobox-toggle"
+              aria-label="Show cities"
+              tabindex="-1"
+            >▾</button>
+          </div>
           <div id="city-dropdown" class="dropdown-list hidden" role="listbox"></div>
         </div>
 

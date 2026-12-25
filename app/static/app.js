@@ -110,6 +110,7 @@ function addAllergen(rawValue) {
 function renderCityDropdown(filterText = "") {
   const list = el("city-dropdown");
   const query = filterText.trim().toLowerCase();
+  const currentVal = el("city-input").value.trim().toLowerCase();
   const matches = COMMON_CITIES.filter((c) => c.toLowerCase().includes(query));
   list.innerHTML = "";
   if (matches.length === 0) {
@@ -117,8 +118,10 @@ function renderCityDropdown(filterText = "") {
     return;
   }
   matches.forEach((city) => {
+    const isCurrent = city.toLowerCase() === currentVal;
     const item = document.createElement("div");
-    item.className = "dropdown-item";
+    item.className = `dropdown-item ${isCurrent ? "selected" : ""}`;
+    item.setAttribute("role", "option");
     item.textContent = city;
     item.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -554,11 +557,32 @@ el("save-profile-btn").addEventListener("click", saveProfile);
 el("refresh-cart-btn").addEventListener("click", refreshCart);
 el("confirm-order-btn").addEventListener("click", confirmPreviewedOrder);
 
-// City searchable combobox events
-el("city-input").addEventListener("focus", () => renderCityDropdown(el("city-input").value));
+// City searchable combobox events: show all cities on focus/click, filter while typing
+el("city-input").addEventListener("focus", () => renderCityDropdown(""));
+el("city-input").addEventListener("click", () => renderCityDropdown(""));
 el("city-input").addEventListener("input", () => renderCityDropdown(el("city-input").value));
-el("city-input").addEventListener("blur", () => {
-  setTimeout(() => el("city-dropdown").classList.add("hidden"), 150);
+el("city-input").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    el("city-dropdown").classList.add("hidden");
+  }
+});
+el("city-toggle-btn").addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  const list = el("city-dropdown");
+  if (list.classList.contains("hidden")) {
+    renderCityDropdown("");
+    el("city-input").focus();
+  } else {
+    list.classList.add("hidden");
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!el("city-combobox").contains(e.target)) {
+    el("city-dropdown").classList.add("hidden");
+  }
+  if (!el("allergen-picker").contains(e.target)) {
+    el("allergen-dropdown").classList.add("hidden");
+  }
 });
 
 // Allergen searchable multi-select & custom entry events
