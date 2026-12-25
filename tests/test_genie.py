@@ -2755,3 +2755,53 @@ def test_warning_leakage_prevented_in_genie_reply(live_mcp_server, monkeypatch):
             next(db_gen)
         except StopIteration:
             pass
+
+
+def test_password_visibility_toggle_ui(live_mcp_server):
+    """Verify accessible password visibility toggle button and show/hide behavior."""
+    import shutil
+    import subprocess
+    import httpx
+
+    with httpx.Client(base_url=live_mcp_server, timeout=10.0) as client:
+        html = client.get("/").text
+        js = client.get("/static/app.js").text
+        css = client.get("/static/style.css").text
+
+    assert 'id="password-toggle-btn"' in html
+    assert 'aria-label="Show password"' in html
+    assert 'id="password-input" type="password"' in html
+    assert ".password-field" in css
+    assert ".password-toggle-btn" in css
+    assert "togglePasswordVisibility" in js
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync("app/static/app.js", "utf8");
+const idx = code.indexOf("function togglePasswordVisibility");
+let depth = 0, start = code.indexOf("{", idx), end = start;
+for (let i = start; i < code.length; i++) {
+  if (code[i] === "{") depth++;
+  else if (code[i] === "}") { depth--; if (depth === 0) { end = i + 1; break; } }
+}
+const input = { type: "password" };
+const attrs = { "aria-label": "Show password", "aria-pressed": "false", title: "Show password" };
+const btn = { setAttribute: (k, v) => { attrs[k] = v; }, innerHTML: "" };
+const ctx = { el: (id) => (id === "password-input" ? input : id === "password-toggle-btn" ? btn : null) };
+vm.createContext(ctx);
+vm.runInContext(code.slice(idx, end), ctx);
+
+ctx.togglePasswordVisibility();
+if (input.type !== "text" || attrs["aria-label"] !== "Hide password" || attrs["aria-pressed"] !== "true") {
+  throw new Error("Failed to show password: " + JSON.stringify({ input, attrs }));
+}
+ctx.togglePasswordVisibility();
+if (input.type !== "password" || attrs["aria-label"] !== "Show password" || attrs["aria-pressed"] !== "false") {
+  throw new Error("Failed to hide password: " + JSON.stringify({ input, attrs }));
+}
+"""
+        proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr

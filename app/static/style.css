@@ -65,6 +65,44 @@ h2 {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 10px;
+  align-items: center;
+}
+
+.password-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.password-field input {
+  padding-right: 36px;
+}
+
+.password-field input::-ms-reveal,
+.password-field input::-ms-clear {
+  display: none;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 4px;
+  background: transparent;
+  color: #6b7280;
+  padding: 4px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.password-toggle-btn:hover {
+  color: #111827;
+  background: #f3f4f6;
+}
+
+.password-toggle-btn:focus-visible {
+  outline: 2px solid #ea580c;
+  outline-offset: 1px;
 }
 
 input, select {
