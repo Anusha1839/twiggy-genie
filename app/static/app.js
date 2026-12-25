@@ -252,6 +252,91 @@ async function saveProfile() {
   }
 }
 
+function escapeHtml(raw) {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatInlineMarkdown(escapedLine) {
+  return escapedLine
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+}
+
+function renderSafeMarkdown(rawText) {
+  const escaped = escapeHtml(rawText);
+  const lines = escaped.split(/\r?\n/);
+  const htmlParts = [];
+  let listType = null;
+  let paragraphLines = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    htmlParts.push(`<p>${paragraphLines.map(formatInlineMarkdown).join("<br>")}</p>`);
+    paragraphLines = [];
+  };
+
+  const flushList = () => {
+    if (!listType) return;
+    htmlParts.push(`</${listType}>`);
+    listType = null;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const level = Math.min(4, Math.max(2, headingMatch[1].length));
+      htmlParts.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      flushParagraph();
+      if (listType !== "ul") {
+        flushList();
+        listType = "ul";
+        htmlParts.push("<ul>");
+      }
+      htmlParts.push(`<li>${formatInlineMarkdown(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      flushParagraph();
+      if (listType !== "ol") {
+        flushList();
+        listType = "ol";
+        htmlParts.push("<ol>");
+      }
+      htmlParts.push(`<li>${formatInlineMarkdown(olMatch[1])}</li>`);
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(trimmed);
+  }
+
+  flushParagraph();
+  flushList();
+  return htmlParts.join("");
+}
+
 function appendMessage(role, text) {
   const container = el("chat-messages");
   const div = document.createElement("div");
@@ -262,8 +347,13 @@ function appendMessage(role, text) {
   roleEl.textContent = role === "user" ? "You" : "Genie";
 
   const bodyEl = document.createElement("div");
-  bodyEl.className = "msg-body";
-  bodyEl.textContent = text;
+  if (role === "assistant") {
+    bodyEl.className = "msg-body markdown-body";
+    bodyEl.innerHTML = renderSafeMarkdown(text);
+  } else {
+    bodyEl.className = "msg-body";
+    bodyEl.textContent = text;
+  }
 
   div.appendChild(roleEl);
   div.appendChild(bodyEl);
@@ -694,11 +784,29 @@ function stopSpeaking() {
   el("voice-stop-speak-btn").classList.add("hidden");
 }
 
+function cleanTextForSpeech(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]+\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1$2")
+    .replace(/(^|[^_])_([^_\n]+)_/g, "$1$2")
+    .replace(/\n{2,}/g, ". ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function speakText(text, force = false) {
   if (!text || !isSpeechSynthesisSupported()) return;
   if (state.voiceMuted && !force) return;
+  const spokenText = cleanTextForSpeech(text);
+  if (!spokenText) return;
   window.speechSynthesis.cancel();
-  const utterance = new window.SpeechSynthesisUtterance(text);
+  const utterance = new window.SpeechSynthesisUtterance(spokenText);
   utterance.lang = "en-IN";
   utterance.onstart = () => el("voice-stop-speak-btn").classList.remove("hidden");
   utterance.onend = () => el("voice-stop-speak-btn").classList.add("hidden");

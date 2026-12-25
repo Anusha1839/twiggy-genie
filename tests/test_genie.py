@@ -2455,8 +2455,15 @@ def test_voice_assistant_ui_and_browser_fallback(live_mcp_server):
     ):
         assert html_id in html
 
-    for css_cls in (".voice-pill", ".voice-circle-btn.primary-blue", ".voice-waveform"):
+    for css_cls in (".hidden {\n  display: none !important;", ".voice-pill", ".voice-circle-btn.primary-blue", ".voice-waveform"):
         assert css_cls in css
+
+    assert 'id="voice-bar" class="voice-bar hidden"' in html
+    assert '<div id="voice-status" class="voice-status"></div>' in html
+    assert 'id="voice-mic-btn"' in html
+    # SpeechRecognition is only started inside startVoiceListening on button click, never on load
+    assert 'el("voice-mic-btn").addEventListener("click", startVoiceListening);' in js
+    assert js.count("startVoiceListening()") == 1  # only the function definition itself
 
     for js_snippet in (
         "window.SpeechRecognition || window.webkitSpeechRecognition",
@@ -2588,6 +2595,137 @@ def test_all_four_diets_and_eggetarian_enforcement(live_mcp_server, monkeypatch)
         )
         assert egg_res["tool_trace"][0]["args"].get("eggetarian_only") is True
         assert egg_res["tool_trace"][0]["status"] == "success"
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_markdown_rendering_and_speech_cleanup(live_mcp_server):
+    """Verify safe Markdown rendering (XSS-escaped) and speech synthesis Markdown cleanup."""
+    import shutil
+    import subprocess
+    import httpx
+
+    with httpx.Client(base_url=live_mcp_server, timeout=10.0) as client:
+        js = client.get("/static/app.js").text
+        css = client.get("/static/style.css").text
+
+    assert ".msg-body.markdown-body" in css
+    for snippet in ("escapeHtml", "renderSafeMarkdown", "cleanTextForSpeech"):
+        assert snippet in js
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync("app/static/app.js", "utf8");
+const extract = (name) => {
+  const idx = code.indexOf("function " + name);
+  let depth = 0, start = code.indexOf("{", idx), end = start;
+  for (let i = start; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") { depth--; if (depth === 0) { end = i + 1; break; } }
+  }
+  return code.slice(idx, end);
+};
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(
+  extract("escapeHtml") + "\n" + extract("formatInlineMarkdown") + "\n" + extract("renderSafeMarkdown") + "\n" + extract("cleanTextForSpeech"),
+  ctx
+);
+const md = "### Order Summary\n- **Idli Sambar** × 1 — ₹272\n<script>alert(1)</script>";
+const html = ctx.renderSafeMarkdown(md);
+if (!html.includes("<h3>Order Summary</h3>") || !html.includes("<strong>Idli Sambar</strong>") || !html.includes("<ul><li>")) {
+  throw new Error("Markdown not rendered: " + html);
+}
+if (html.includes("<script>")) {
+  throw new Error("XSS not escaped: " + html);
+}
+const spoken = ctx.cleanTextForSpeech("### Order Summary\n- **Idli Sambar** × 1 — ₹272\nOrder #12");
+if (spoken.includes("# ") || spoken.includes("**") || spoken.includes("- ")) {
+  throw new Error("Markdown symbols leaked to speech: " + spoken);
+}
+if (!spoken.includes("Order Summary") || !spoken.includes("₹272") || !spoken.includes("Order #12")) {
+  throw new Error("Meaningful text lost in speech cleanup: " + spoken);
+}
+"""
+        proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_warning_leakage_prevented_in_genie_reply(live_mcp_server, monkeypatch):
+    """Verify Python warnings, tracebacks, and file paths are stripped from Genie replies."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    from app.services.genie import _extract_response_text, _sanitize_customer_reply
+    import jwt as pyjwt
+
+    # 1. _extract_response_text skips thought parts and extracts real text parts
+    class _Part:
+        def __init__(self, text, thought=False):
+            self.text = text
+            self.thought = thought
+
+    class _Content:
+        def __init__(self, parts):
+            self.parts = parts
+
+    class _Cand:
+        def __init__(self, parts):
+            self.content = _Content(parts)
+
+    class _RespWithThoughts:
+        candidates = [_Cand([_Part("internal thought", thought=True), _Part("Here are 3 veg dishes.")])]
+
+        @property
+        def text(self):
+            raise AssertionError("Should not access .text when candidates parts are present")
+
+    assert _extract_response_text(_RespWithThoughts()) == "Here are 3 veg dishes."
+
+    # 2. _sanitize_customer_reply strips UserWarning / Traceback / file paths
+    leaked = (
+        "UserWarning: there are non-text parts in the response\n"
+        'Traceback (most recent call last):\n  File "C:\\app\\venv\\site-packages\\genai.py", line 42\n'
+        "Your order #12 is confirmed for ₹272."
+    )
+    assert _sanitize_customer_reply(leaked) == "Your order #12 is confirmed for ₹272."
+
+    # 3. End-to-end run_genie_turn never returns UserWarning text to the caller
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        user_id = int(pyjwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["sub"])
+        user = db.query(User).filter(User.id == user_id).first()
+        client = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    text="UserWarning: non-text parts ignored\nI found 2 vegetarian restaurants in Bengaluru."
+                )
+            ]
+        )
+        res = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Find veg restaurants",
+            None,
+            client,
+        )
+        assert "UserWarning" not in res["reply"]
+        assert "I found 2 vegetarian restaurants in Bengaluru." in res["reply"]
     finally:
         try:
             next(db_gen)

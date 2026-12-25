@@ -34,6 +34,50 @@ _TRANSIENT_RETRY_MAX = 2
 _TRANSIENT_RETRY_BASE_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 
+_INTERNAL_LEAK_LINE_PATTERNS = [
+    re.compile(r"^\s*(?:[A-Za-z_]*Warning|Warning):\s+.*$", re.I),
+    re.compile(r"^\s*Traceback\s*\(most recent call last\):\s*$"),
+    re.compile(r'^\s*File\s+"[^"]+",\s*line\s+\d+.*$'),
+    re.compile(r"(?:[A-Za-z]:\\[^\s]+|/(?:usr|app|opt|home|var|tmp|Users)/[^\s]*site-packages[^\s]*)"),
+]
+
+
+def _extract_response_text(response: Any) -> str:
+    """Extract non-thought text parts safely without triggering Gemini SDK non-text UserWarnings."""
+    candidates = getattr(response, "candidates", None) or []
+    if candidates:
+        content = getattr(candidates[0], "content", None)
+        parts = getattr(content, "parts", None) or []
+        text_chunks = [
+            getattr(p, "text", "")
+            for p in parts
+            if getattr(p, "text", None) and not getattr(p, "thought", False)
+        ]
+        if text_chunks:
+            return "".join(text_chunks).strip()
+    return (getattr(response, "text", None) or "").strip()
+
+
+def _sanitize_customer_reply(text: str) -> str:
+    """Strip any internal Python warnings, tracebacks, or filesystem paths from assistant text."""
+    if not text:
+        return ""
+    cleaned_lines: list[str] = []
+    stripped_any = False
+    for line in text.splitlines():
+        if any(pat.search(line) for pat in _INTERNAL_LEAK_LINE_PATTERNS):
+            stripped_any = True
+            continue
+        cleaned_lines.append(line)
+
+    if stripped_any:
+        logger.warning("Stripped internal warning/debug text from Genie assistant reply.")
+
+    cleaned = "\n".join(cleaned_lines).strip()
+    if stripped_any and not cleaned:
+        return "I ran into a temporary issue generating that response. Please try again."
+    return cleaned
+
 TOOL_LABELS: dict[str, str] = {
     "search_restaurants": "Searching restaurants",
     "get_menu": "Retrieving restaurant menu",
@@ -930,7 +974,7 @@ async def run_genie_turn(
 
                         function_calls = getattr(response, "function_calls", None) or []
                         if not function_calls:
-                            final_reply = (getattr(response, "text", None) or "").strip()
+                            final_reply = _extract_response_text(response)
                             break
 
                         # Append model's function-call turn
@@ -994,7 +1038,7 @@ async def run_genie_turn(
                                 contents=summary_contents,
                                 config=summary_config,
                             )
-                            final_reply = (getattr(summary_resp, "text", None) or "").strip()
+                            final_reply = _extract_response_text(summary_resp)
                         except Exception:
                             final_reply = ""
 
@@ -1033,6 +1077,7 @@ async def run_genie_turn(
             "Unable to connect to the Twiggy MCP server. Please ensure the server is running.",
         ) from exc
 
+    final_reply = _sanitize_customer_reply(final_reply)
     _save_turn(db, conv_session, user_message, final_reply, tool_trace)
 
     requires_confirm = bool(conv_session.pending_confirmation_id)
