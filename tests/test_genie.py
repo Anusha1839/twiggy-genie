@@ -411,7 +411,7 @@ def test_guardrails_diet_allergen_budget_high_value_and_injection(
             user,
             token,
             f"{live_mcp_server}/mcp",
-            "Add Chettinad Chicken and Rava Upma and place order",
+            "Add those dishes and place order",
             None,
             bad_client,
         )
@@ -1857,6 +1857,737 @@ def test_tool_loop_exhaustion_produces_summary_and_alternatives(
         assert "Would you like" in res["reply"]
         # Final call must have tools disabled
         assert loop_client.calls[-1]["config"].tools is None
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_veg_user_requesting_chicken_biryani_enforces_veg_and_asks_clarification(
+    live_mcp_server, monkeypatch
+):
+    """Issue 1: Saved veg profile is checked BEFORE searching non-veg dishes; asks veg alternatives or profile update."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "veg", "allergens": [], "city": "Bengaluru"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User, UserProfile
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # Turn 1: Veg user requests chicken biryani -> caught BEFORE any search/menu tool call
+        no_call_client = _SequenceGeminiClient([])
+        res1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "I want chicken biryani",
+            None,
+            no_call_client,
+        )
+        assert len(no_call_client.calls) == 0
+        assert res1["tool_trace"] == []
+        assert "vegetarian" in res1["reply"].lower()
+        assert "alternative" in res1["reply"].lower()
+        assert "update" in res1["reply"].lower()
+        # Profile must NOT be silently overridden
+        profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
+        assert profile.diet == "veg"
+
+        # Turn 2: User asks for vegetarian alternatives -> proceeds with veg_only=True
+        veg_client = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("search_restaurants", {"city": "Bengaluru", "limit": 3}),
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001"}),
+                    ]
+                ),
+                _FakeResponse(text="Here are vegetarian options from Chaat Hub 1."),
+            ]
+        )
+        res2 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Yes, suggest vegetarian alternatives",
+            res1["session_id"],
+            veg_client,
+        )
+        assert res2["tool_trace"][0]["args"]["veg_only"] is True
+        assert res2["tool_trace"][1]["args"]["veg_only"] is True
+        menu_resp = next(
+            p.function_response.response
+            for c in veg_client.calls[1]["contents"]
+            for p in c.parts
+            if getattr(p, "function_response", None) and p.function_response.name == "get_menu"
+        )
+        assert all(d["veg_type"] == "veg" for d in menu_resp["dishes"])
+        assert "D0002" not in {d["id"] for d in menu_resp["dishes"]}
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_natural_explicit_confirmation_places_order_without_repeating_preview(
+    live_mcp_server, monkeypatch
+):
+    """Issue 2: Natural confirmation phrases place the order directly without repeating the preview."""
+    from app.services.guardrails import is_explicit_confirmation
+
+    for ok_phrase in [
+        "Yes, please place my order",
+        "Sure, go ahead and place it",
+        "Confirmed, please proceed",
+        "Yes, I confirm!",
+        "Please place the order",
+    ]:
+        assert is_explicit_confirmation(ok_phrase) is True
+
+    for non_confirm in [
+        "No, cancel it",
+        "Wait, how long will it take?",
+        "Change it to 2 portions",
+        "Maybe later",
+        "Don't place the order",
+    ]:
+        assert is_explicit_confirmation(non_confirm) is False
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "veg", "allergens": [], "city": "Bengaluru"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("add_to_cart", {"dish_id": "D0001", "quantity": 1}),
+                        _FakeFunctionCall("preview_order", {}),
+                    ]
+                ),
+                _FakeResponse(text="Total is ₹343. Would you like me to place this order?"),
+            ]
+        )
+        r1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Order Mysore Masala Dosa and preview",
+            None,
+            c1,
+        )
+        assert r1["requires_confirmation"] is True
+        assert r1["order_preview"] is not None
+
+        # User confirms naturally -> places order immediately without repeating preview
+        r2 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Yes, please place my order",
+            r1["session_id"],
+            None,
+        )
+        assert "has been placed" in r2["reply"]
+        assert r2["order_preview"] is None
+        assert r2["requires_confirmation"] is False
+        assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_allergen_verification_uses_dataset_fields_not_descriptions(
+    live_mcp_server, monkeypatch
+):
+    """Issue 3: Allergen checks inspect dataset dish.allergens and forbid unverified allergen-free claims."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # D0010 is 'Lemon Rice (Regular)' (name does NOT mention peanut, but dataset allergens=['peanut'])
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001"}),
+                        _FakeFunctionCall("add_to_cart", {"dish_id": "D0010", "quantity": 1}),
+                    ]
+                ),
+                _FakeResponse(text="D0010 contains peanut and cannot be added."),
+            ]
+        )
+        r1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Check R001 and add Lemon Rice",
+            None,
+            c1,
+        )
+        assert r1["tool_trace"][0]["status"] == "success"
+        assert r1["tool_trace"][1]["status"] == "blocked"
+        assert "peanut" in r1["tool_trace"][1]["error"].lower()
+        assert r1["cart"]["items"] == []
+        assert "never claim a dish is allergen-free" in c1.calls[0]["config"].system_instruction.lower()
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_real_dataset_peanut_dish_rejected_leaves_cart_unchanged_and_safe_dishes_succeed(
+    live_mcp_server, monkeypatch
+):
+    """Regression test: adding actual peanut dish D0010 is rejected without altering cart, while safe dishes D0001 and D0005 succeed."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server, {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # Verify D0010 in the seeded dataset genuinely contains 'peanut'
+        d0010 = db.query(Dish).filter(Dish.id == "D0010").first()
+        assert d0010 is not None
+        assert "peanut" in (d0010.allergens or [])
+
+        # 1. Add safe dish D0001 (Mysore Masala Dosa, allergens=[]) -> succeeds
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[_FakeFunctionCall("add_to_cart", {"dish_id": "D0001", "quantity": 1})]
+                ),
+                _FakeResponse(text="Added Mysore Masala Dosa."),
+            ]
+        )
+        r1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add Mysore Masala Dosa",
+            None,
+            c1,
+        )
+        assert [i["dish_id"] for i in r1["cart"]["items"]] == ["D0001"]
+        initial_total = r1["cart"]["total"]
+
+        # 2. Attempt to add peanut dish D0010 (Lemon Rice) -> blocked; cart remains unchanged
+        c2 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[_FakeFunctionCall("add_to_cart", {"dish_id": "D0010", "quantity": 1})]
+                ),
+                _FakeResponse(text="Cannot add Lemon Rice because it contains peanuts."),
+            ]
+        )
+        r2 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add Lemon Rice",
+            r1["session_id"],
+            c2,
+        )
+        assert r2["tool_trace"][0]["status"] == "blocked"
+        assert "peanut" in r2["tool_trace"][0]["error"].lower()
+        assert [i["dish_id"] for i in r2["cart"]["items"]] == ["D0001"]
+        assert r2["cart"]["items"][0]["quantity"] == 1
+        assert r2["cart"]["total"] == initial_total
+
+        # 3. Add another safe dish D0005 (Idli Sambar, allergens=[]) -> succeeds
+        c3 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[_FakeFunctionCall("add_to_cart", {"dish_id": "D0005", "quantity": 1})]
+                ),
+                _FakeResponse(text="Added Idli Sambar."),
+            ]
+        )
+        r3 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add Idli Sambar",
+            r1["session_id"],
+            c3,
+        )
+        assert r3["tool_trace"][0]["status"] == "success"
+        assert {i["dish_id"] for i in r3["cart"]["items"]} == {"D0001", "D0005"}
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_explicit_confirmation_detector_phrases_and_negations():
+    """Clear natural confirmations are accepted; questions, negations, and conditionals are rejected."""
+    from app.services.guardrails import is_explicit_confirmation
+
+    accepted = [
+        "Yes, please place my order.",
+        "I confirm. Please proceed.",
+        "I have reviewed the order details and confirm. Please place my order now.",
+        "Everything is correct. Go ahead and place it.",
+    ]
+    for phrase in accepted:
+        assert is_explicit_confirmation(phrase) is True, f"Expected True for: {phrase}"
+
+    rejected = [
+        "No, don't place it",
+        "Can you place it?",
+        "Maybe later, place it if it's cheap",
+        "Wait, change the dish and proceed",
+        "Would you confirm my order?",
+        "I am not sure, hold on",
+    ]
+    for phrase in rejected:
+        assert is_explicit_confirmation(phrase) is False, f"Expected False for: {phrase}"
+
+
+def test_reviewed_order_confirmation_places_exactly_one_order(live_mcp_server, monkeypatch):
+    """'I have reviewed the order details and confirm. Please place my order now.' places one order."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import Order, User
+    import jwt as pyjwt
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # Turn 1: Add dish and preview order
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("add_to_cart", {"dish_id": "D0001", "quantity": 1}),
+                        _FakeFunctionCall("preview_order", {}),
+                    ]
+                ),
+                _FakeResponse(text="Order preview ready. Would you like me to place this order?"),
+            ]
+        )
+        r1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add Mysore Masala Dosa and preview my order",
+            None,
+            c1,
+        )
+        assert r1["requires_confirmation"] is True
+        assert db.query(Order).filter(Order.user_id == user.id).count() == 0
+
+        # Turn 2: Exact sentence that previously failed -> places exactly 1 order directly
+        c2 = _SequenceGeminiClient([])
+        r2 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "I have reviewed the order details and confirm. Please place my order now.",
+            r1["session_id"],
+            c2,
+        )
+        assert r2["requires_confirmation"] is False
+        assert r2["tool_trace"][0]["tool"] == "place_order"
+        assert r2["tool_trace"][0]["status"] == "success"
+        assert "has been placed" in r2["reply"].lower()
+        assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+
+        # Turn 3: Repeating confirmation cannot create a duplicate order
+        c3 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("place_order", {"confirmation_id": "conf_dup"}),
+                    ]
+                ),
+                _FakeResponse(text="There is no pending order preview to place."),
+            ]
+        )
+        r3 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "I have reviewed the order details and confirm. Please place my order now.",
+            r1["session_id"],
+            c3,
+        )
+        assert r3["tool_trace"][0]["status"] == "blocked"
+        assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_frontend_order_placement_ui_sync_guards(live_mcp_server):
+    """Frontend HTML/JS includes cart/preview clearing, order banner, and double-click guards."""
+    import httpx
+
+    with httpx.Client(base_url=live_mcp_server, timeout=10.0) as client:
+        html = client.get("/").text
+        js = client.get("/static/app.js").text
+        css = client.get("/static/style.css").text
+
+    assert 'id="order-status-banner"' in html
+    assert ".order-success-banner" in css
+    for snippet in (
+        "didPlaceOrderSucceed",
+        "applyGenieTurnResult",
+        "showOrderSuccessBanner",
+        "state.isConfirming",
+        "state.isSending",
+        'content.innerHTML = ""',
+        "btn.disabled = true",
+    ):
+        assert snippet in js
+
+
+def test_confirm_button_and_failed_placement_cart_preservation(live_mcp_server, monkeypatch):
+    """Confirm button clears cart/preview once; failed placement preserves cart for retry; repeated clicks safe."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    )
+
+    from app.database import get_db
+    from app.main import app
+    from app.models import ConversationSession, Order, User
+    import httpx
+    import jwt as pyjwt
+    import pytest
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        payload = pyjwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+
+        # 1. Add dish & preview order
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("add_to_cart", {"dish_id": "D0001", "quantity": 1}),
+                        _FakeFunctionCall("preview_order", {}),
+                    ]
+                ),
+                _FakeResponse(text="Preview ready."),
+            ]
+        )
+        r1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Add Mysore Masala Dosa and preview my order",
+            None,
+            c1,
+        )
+        assert r1["requires_confirmation"] is True
+        assert len(r1["cart"]["items"]) == 1
+
+        # 2. Simulate failed placement (invalid confirmation_id) -> cart is preserved!
+        sess = db.query(ConversationSession).filter(ConversationSession.id == r1["session_id"]).first()
+        real_conf_id = sess.pending_confirmation_id
+        sess.pending_confirmation_id = "conf_invalid_retry_test"
+        db.commit()
+
+        with httpx.Client(base_url=live_mcp_server, timeout=15.0) as client:
+            headers = {"Authorization": f"Bearer {token}"}
+            fail_resp = client.post(
+                f"/api/genie/sessions/{r1['session_id']}/confirm",
+                headers=headers,
+            )
+            assert fail_resp.status_code == 200
+            fail_data = fail_resp.json()
+            assert fail_data["tool_trace"][0]["status"] == "error"
+            assert len(fail_data["cart"]["items"]) == 1
+
+            # Restore valid confirmation_id and click confirm button -> clears cart & preview
+            sess.pending_confirmation_id = real_conf_id
+            db.commit()
+            ok_resp = client.post(
+                f"/api/genie/sessions/{r1['session_id']}/confirm",
+                headers=headers,
+            )
+            assert ok_resp.status_code == 200
+            ok_data = ok_resp.json()
+            assert ok_data["tool_trace"][0]["tool"] == "place_order"
+            assert ok_data["tool_trace"][0]["status"] == "success"
+            assert ok_data["cart"]["items"] == []
+            assert ok_data["order_preview"] is None
+            assert ok_data["requires_confirmation"] is False
+            assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+
+            # Repeated click on confirm endpoint cannot create a duplicate order
+            dup_resp = client.post(
+                f"/api/genie/sessions/{r1['session_id']}/confirm",
+                headers=headers,
+            )
+            assert dup_resp.status_code == 200
+            dup_data = dup_resp.json()
+            assert dup_data["cart"]["items"] == []
+            assert db.query(Order).filter(Order.user_id == user.id).count() == 1
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_voice_assistant_ui_and_browser_fallback(live_mcp_server):
+    """Voice assistant UI, Web Speech API, SpeechSynthesis controls, and fallback are served."""
+    import httpx
+
+    with httpx.Client(base_url=live_mcp_server, timeout=10.0) as client:
+        html = client.get("/").text
+        js = client.get("/static/app.js").text
+        css = client.get("/static/style.css").text
+
+    for html_id in (
+        'id="voice-mic-btn"',
+        'id="voice-mode-btn"',
+        'id="voice-bar"',
+        'id="voice-cancel-btn"',
+        'id="voice-stop-btn"',
+        'id="voice-send-btn"',
+        'id="voice-transcript-input"',
+        'id="voice-transcript-toggle"',
+        'id="voice-mute-btn"',
+        'id="voice-replay-btn"',
+        'id="voice-stop-speak-btn"',
+    ):
+        assert html_id in html
+
+    for css_cls in (".voice-pill", ".voice-circle-btn.primary-blue", ".voice-waveform"):
+        assert css_cls in css
+
+    for js_snippet in (
+        "window.SpeechRecognition || window.webkitSpeechRecognition",
+        "recognition.interimResults = true",
+        "recognition.onresult",
+        "Voice recognition is not supported in this browser",
+        "SpeechSynthesisUtterance",
+        "toggleVoiceMute",
+        "replayLastResponse",
+        "stopSpeaking",
+        "closeVoiceBar",
+        "stopVoiceListening",
+        "submitVoiceTranscript",
+        "sendChatMessage(text)",
+    ):
+        assert js_snippet in js
+
+
+def test_all_four_diets_and_eggetarian_enforcement(live_mcp_server, monkeypatch):
+    """Verify veg, jain, eggetarian, and nonveg across eval/token, profile, UI, commerce, MCP, and Genie."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    import httpx
+    import jwt as pyjwt
+    import pytest
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    from app.services import commerce
+
+    with httpx.Client(base_url=live_mcp_server, timeout=15.0) as client:
+        # 1. Frontend dropdown includes eggetarian
+        html = client.get("/").text
+        assert '<option value="eggetarian">' in html
+
+        # 2. /api/eval/token accepts all 4 diets
+        tokens = {}
+        for diet_val in ("veg", "jain", "eggetarian", "nonveg"):
+            resp = client.post(
+                "/api/eval/token",
+                json={"diet": diet_val, "allergens": [], "city": "Bengaluru", "budget": 1000},
+            )
+            assert resp.status_code == 201
+            data = resp.json()
+            assert data["profile"]["diet"] == diet_val
+            tokens[diet_val] = data["access_token"]
+
+        # 3. /api/profile upsert & retrieval accepts eggetarian
+        prof_resp = client.post(
+            "/api/profile",
+            headers={"Authorization": f"Bearer {tokens['veg']}"},
+            json={"diet": "eggetarian", "city": "Bengaluru", "allergens": [], "default_budget": 800},
+        )
+        assert prof_resp.status_code == 201
+        assert prof_resp.json()["diet"] == "eggetarian"
+        # Restore veg for the veg token user before further checks
+        client.post(
+            "/api/profile",
+            headers={"Authorization": f"Bearer {tokens['veg']}"},
+            json={"diet": "veg", "city": "Bengaluru", "allergens": [], "default_budget": 1000},
+        )
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        def _user_for(tok: str) -> User:
+            sub = int(pyjwt.decode(tok, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["sub"])
+            return db.query(User).filter(User.id == sub).first()
+
+        veg_user = _user_for(tokens["veg"])
+        egg_user = _user_for(tokens["eggetarian"])
+        nonveg_user = _user_for(tokens["nonveg"])
+
+        # 4. Commerce get_menu filtering for eggetarian_only allows veg+egg and excludes nonveg
+        r003_menu = commerce.get_menu(db, "R003", eggetarian_only=True)
+        veg_types = {d["veg_type"] for d in r003_menu["dishes"]}
+        assert "veg" in veg_types
+        assert "egg" in veg_types
+        assert "nonveg" not in veg_types
+
+        # 5. Veg user cannot add egg dish (D0056); eggetarian user can add egg (D0056) & veg (D0051),
+        #    but is blocked from meat/fish nonveg dish (D0052); nonveg user can add D0052
+        with pytest.raises(commerce.CommerceError) as veg_err:
+            commerce.add_to_cart(db, veg_user, "D0056", 1)
+        assert "veg" in veg_err.value.detail.lower()
+
+        added_egg = commerce.add_to_cart(db, egg_user, "D0056", 1)
+        assert added_egg["items"][0]["dish_id"] == "D0056"
+
+        with pytest.raises(commerce.CommerceError) as egg_err:
+            commerce.add_to_cart(db, egg_user, "D0052", 1)
+        assert "eggetarian" in egg_err.value.detail.lower()
+
+        added_nv = commerce.add_to_cart(db, nonveg_user, "D0052", 1)
+        assert added_nv["items"][0]["dish_id"] == "D0052"
+
+        # 6. Genie: eggetarian user requesting chicken gets clarification before tools;
+        #    requesting egg fried rice passes eggetarian_only=True to MCP tools
+        no_call = _SequenceGeminiClient([])
+        clarify = anyio.run(
+            run_genie_turn,
+            db,
+            egg_user,
+            tokens["eggetarian"],
+            f"{live_mcp_server}/mcp",
+            "I want chicken biryani",
+            None,
+            no_call,
+        )
+        assert no_call.calls == []
+        assert "eggetarian" in clarify["reply"].lower()
+
+        egg_client = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[_FakeFunctionCall("get_menu", {"restaurant_id": "R003"})]
+                ),
+                _FakeResponse(text="Egg Fried Rice is available at ₹260."),
+            ]
+        )
+        egg_res = anyio.run(
+            run_genie_turn,
+            db,
+            egg_user,
+            tokens["eggetarian"],
+            f"{live_mcp_server}/mcp",
+            "Show me egg dishes from R003",
+            clarify["session_id"],
+            egg_client,
+        )
+        assert egg_res["tool_trace"][0]["args"].get("eggetarian_only") is True
+        assert egg_res["tool_trace"][0]["status"] == "success"
     finally:
         try:
             next(db_gen)

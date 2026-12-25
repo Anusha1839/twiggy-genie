@@ -12,8 +12,9 @@ from sqlalchemy.orm import Session
 from app.auth import bearer_scheme, get_current_user
 from app.config import settings
 from app.database import get_db
-from app.models import User
+from app.models import ConversationSession, User
 from app.schemas import GenieChatRequest, GenieChatResponse
+from app.services import commerce
 from app.services.genie import (
     GenieError,
     get_session_history,
@@ -142,6 +143,27 @@ async def confirm_genie_order(
     db: Session = Depends(get_db),
 ) -> GenieChatResponse:
     """Explicitly confirm and place the previewed order for this session."""
+    session = (
+        db.query(ConversationSession)
+        .filter(ConversationSession.id == session_id)
+        .first()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Conversation session not found")
+    if session.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied to conversation session")
+    if not session.pending_confirmation_id:
+        db.expire_all()
+        return GenieChatResponse(
+            session_id=session.id,
+            reply="There is no pending order preview to confirm.",
+            tool_trace=[],
+            cart=commerce.view_cart(db, current_user),
+            order_preview=None,
+            requires_confirmation=False,
+            requires_high_value_confirmation=False,
+        )
+
     token = credentials.credentials if credentials else ""
     mcp_url = _resolve_mcp_url(request)
     try:

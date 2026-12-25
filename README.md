@@ -1,9 +1,12 @@
 # Twiggy Genie — Order Food from Any AI Assistant, over MCP
 
-Stages 1–3 of the India AI Open Round 2 project:
-- **Stage 1**: Authentication (JWT + bcrypt), user profiles, SQLAlchemy models, dataset seeding (`data/twiggy_genie_v1/`), and `POST /api/eval/token`.
-- **Stage 2**: Commerce REST API + authenticated Streamable HTTP MCP server at `/mcp` with 8 tools and confirmation-ID safety.
-- **Stage 3**: AI-powered **Genie** web agent using the `google-genai` SDK, MCP tool calling, backend-enforced guardrails, and an HTML/CSS/JS web interface.
+India AI Open Round 2 project:
+- **Public Application**: `https://twiggy-genie-82e5.onrender.com`
+- **Public Repository**: `https://github.com/Anusha1839/twiggy-genie`
+- **Stage 1**: Authentication (JWT + bcrypt), user profiles (`veg`, `jain`, `eggetarian`, `nonveg`, searchable city & allergen pickers), SQLAlchemy models, dataset seeding (`data/twiggy_genie_v1/`), and `POST /api/eval/token`.
+- **Stage 2**: Commerce REST API (including `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` order lifecycle simulator) + authenticated Streamable HTTP MCP server at `/mcp` with 8 tools and confirmation-ID safety.
+- **Stage 3**: AI-powered **Genie** web agent using the `google-genai` SDK, MCP tool calling, backend-enforced guardrails, responsive HTML/CSS/JS web interface, and browser-based Voice Assistant (Web Speech API + SpeechSynthesis).
+- **Stage 4**: Render Free + Neon PostgreSQL deployment configuration and 40-intent competition evaluation (`eval/run_eval.py`).
 
 ## Project Structure
 
@@ -35,7 +38,8 @@ twiggy-genie/
 │       ├── style.css            # Responsive styling
 │       └── app.js               # Chat, tool-trace, cart, and order-preview client logic
 ├── data/twiggy_genie_v1/        # Official competition dataset (120 restaurants, 3000 dishes)
-├── tests/                       # Pytest suite (36 tests)
+├── eval/run_eval.py             # 40-intent competition evaluation runner
+├── tests/                       # Pytest suite (60 tests)
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
@@ -67,6 +71,12 @@ twiggy-genie/
    ```powershell
    .\.venv\Scripts\python.exe -m pytest -v
    ```
+
+5. **Run the 40-intent evaluation**:
+   ```powershell
+   .\.venv\Scripts\python.exe eval/run_eval.py --base-url http://127.0.0.1:8000 --delay 6.0 --test-confirm-flow
+   ```
+   Measures task success rate, constraint violations, average MCP tool calls, average response latency (ms), and reports cost as unavailable when token usage/pricing is not exposed by `/api/genie/chat`.
 
 ## Render + Neon Free Deployment
 

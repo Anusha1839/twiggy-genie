@@ -4,6 +4,14 @@ const state = {
   sessionId: null,
   currentTurnTrace: [],
   selectedAllergens: [],
+  isSending: false,
+  isConfirming: false,
+  voiceRecognition: null,
+  voiceListening: false,
+  voiceTranscriptFinal: "",
+  voiceMuted: false,
+  lastInputWasVoice: false,
+  lastAssistantReply: "",
 };
 
 const COMMON_CITIES = [
@@ -63,6 +71,9 @@ function setSignedIn(token, email) {
   el("send-btn").disabled = false;
   el("save-profile-btn").disabled = false;
   el("refresh-cart-btn").disabled = false;
+  el("voice-mic-btn").disabled = false;
+  el("voice-mode-btn").disabled = false;
+  el("voice-mute-btn").disabled = false;
   loadProfile();
   refreshCart();
   restoreLatestSession();
@@ -268,6 +279,7 @@ function renderCart(cart) {
     return;
   }
 
+  hideOrderSuccessBanner();
   box.className = "cart-content";
   box.innerHTML = "";
 
@@ -296,11 +308,14 @@ function renderOrderPreview(preview, requiresConfirmation, requiresHighValue) {
   const btn = el("confirm-order-btn");
 
   if (!preview && !requiresConfirmation) {
+    content.innerHTML = "";
+    btn.disabled = true;
     card.classList.add("hidden");
     return;
   }
 
   card.classList.remove("hidden");
+  btn.disabled = state.isConfirming;
   if (preview) {
     content.innerHTML = "";
     const lines = [
@@ -448,13 +463,70 @@ async function restoreLatestSession() {
         true,
         Number(history.pending_total || 0) > 2000 && Number(history.confirmation_stage || 0) === 0
       );
+    } else {
+      renderOrderPreview(null, false, false);
     }
   } catch (err) {
     showError("chat-error", err.message);
   }
 }
 
+function didPlaceOrderSucceed(toolTrace) {
+  return (toolTrace || []).some(
+    (t) => t && t.tool === "place_order" && t.status === "success"
+  );
+}
+
+function hideOrderSuccessBanner() {
+  const banner = el("order-status-banner");
+  if (!banner) return;
+  banner.textContent = "";
+  banner.classList.add("hidden");
+}
+
+function showOrderSuccessBanner(data) {
+  const banner = el("order-status-banner");
+  if (!banner) return;
+  const placeEntry = (data.tool_trace || []).find(
+    (t) => t && t.tool === "place_order" && t.status === "success"
+  );
+  const summary = (placeEntry && placeEntry.summary) || "";
+  const idMatch = (data.reply || summary).match(/order\s*#?\s*(\d+)/i);
+  const orderLabel = idMatch ? `Order #${idMatch[1]}` : "Order";
+  banner.textContent = `${orderLabel} placed successfully!`;
+  banner.classList.remove("hidden");
+}
+
+function applyGenieTurnResult(data) {
+  state.sessionId = data.session_id;
+  state.lastAssistantReply = data.reply || "";
+  el("voice-replay-btn").disabled = !state.lastAssistantReply;
+  appendMessage("assistant", data.reply);
+  renderToolTrace(data.tool_trace);
+
+  if (state.lastInputWasVoice && !state.voiceMuted && state.lastAssistantReply) {
+    speakText(state.lastAssistantReply);
+  }
+  state.lastInputWasVoice = false;
+
+  if (didPlaceOrderSucceed(data.tool_trace)) {
+    renderCart({ items: [], subtotal: 0, total: 0 });
+    renderOrderPreview(null, false, false);
+    showOrderSuccessBanner(data);
+    return;
+  }
+
+  renderCart(data.cart);
+  renderOrderPreview(
+    data.order_preview,
+    data.requires_confirmation,
+    data.requires_high_value_confirmation
+  );
+}
+
 async function sendChatMessage(messageText) {
+  if (state.isSending) return;
+  state.isSending = true;
   showError("chat-error", "");
   appendMessage("user", messageText);
   // Clear previous turn's trace before starting the new turn
@@ -506,48 +578,38 @@ async function sendChatMessage(messageText) {
     }
 
     if (finalData) {
-      state.sessionId = finalData.session_id;
-      appendMessage("assistant", finalData.reply);
-      renderToolTrace(finalData.tool_trace);
-      renderCart(finalData.cart);
-      renderOrderPreview(
-        finalData.order_preview,
-        finalData.requires_confirmation,
-        finalData.requires_high_value_confirmation
-      );
+      applyGenieTurnResult(finalData);
     }
   } catch (err) {
     showError("chat-error", err.message);
   } finally {
+    state.isSending = false;
     el("loading-indicator").classList.add("hidden");
     el("send-btn").disabled = false;
   }
 }
 
 async function confirmPreviewedOrder() {
-  if (!state.sessionId) return;
+  if (!state.sessionId || state.isConfirming) return;
+  state.isConfirming = true;
   showError("chat-error", "");
   renderToolTrace([]);
   el("loading-indicator").classList.remove("hidden");
   el("confirm-order-btn").disabled = true;
 
+  let keepDisabled = false;
   try {
     const data = await apiFetch(`/api/genie/sessions/${state.sessionId}/confirm`, {
       method: "POST",
     });
-    appendMessage("assistant", data.reply);
-    renderToolTrace(data.tool_trace);
-    renderCart(data.cart);
-    renderOrderPreview(
-      data.order_preview,
-      data.requires_confirmation,
-      data.requires_high_value_confirmation
-    );
+    applyGenieTurnResult(data);
+    keepDisabled = didPlaceOrderSucceed(data.tool_trace) || !data.requires_confirmation;
   } catch (err) {
     showError("chat-error", err.message);
   } finally {
+    state.isConfirming = false;
     el("loading-indicator").classList.add("hidden");
-    el("confirm-order-btn").disabled = false;
+    el("confirm-order-btn").disabled = keepDisabled;
   }
 }
 
@@ -611,6 +673,195 @@ el("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = el("chat-input").value.trim();
   if (!text) return;
+  state.lastInputWasVoice = false;
   el("chat-input").value = "";
   sendChatMessage(text);
 });
+
+// --- Browser Voice Assistant (Web Speech API + SpeechSynthesis) ---
+function getSpeechRecognitionCtor() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function isSpeechSynthesisSupported() {
+  return "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance !== "undefined";
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  el("voice-stop-speak-btn").classList.add("hidden");
+}
+
+function speakText(text, force = false) {
+  if (!text || !isSpeechSynthesisSupported()) return;
+  if (state.voiceMuted && !force) return;
+  window.speechSynthesis.cancel();
+  const utterance = new window.SpeechSynthesisUtterance(text);
+  utterance.lang = "en-IN";
+  utterance.onstart = () => el("voice-stop-speak-btn").classList.remove("hidden");
+  utterance.onend = () => el("voice-stop-speak-btn").classList.add("hidden");
+  utterance.onerror = () => el("voice-stop-speak-btn").classList.add("hidden");
+  window.speechSynthesis.speak(utterance);
+}
+
+function toggleVoiceMute() {
+  state.voiceMuted = !state.voiceMuted;
+  el("voice-mute-btn").textContent = state.voiceMuted ? "🔇 Muted" : "🔊 Voice On";
+  if (state.voiceMuted) {
+    stopSpeaking();
+  }
+}
+
+function replayLastResponse() {
+  if (!state.lastAssistantReply) return;
+  speakText(state.lastAssistantReply, true);
+}
+
+function setTranscriptVisible(visible) {
+  const input = el("voice-transcript-input");
+  const wave = el("voice-waveform");
+  const toggleBtn = el("voice-transcript-toggle");
+  if (visible) {
+    input.classList.remove("hidden");
+    wave.classList.add("hidden");
+    toggleBtn.textContent = "Hide live transcription";
+  } else {
+    input.classList.add("hidden");
+    wave.classList.remove("hidden");
+    toggleBtn.textContent = "Click to see live transcription";
+  }
+}
+
+function stopRecognitionOnly() {
+  if (state.voiceRecognition) {
+    try {
+      state.voiceRecognition.stop();
+    } catch {
+      // Ignore already-stopped errors
+    }
+    state.voiceRecognition = null;
+  }
+  state.voiceListening = false;
+  el("voice-waveform").classList.remove("active");
+}
+
+function closeVoiceBar() {
+  stopRecognitionOnly();
+  state.voiceTranscriptFinal = "";
+  el("voice-transcript-input").value = "";
+  el("voice-bar").classList.add("hidden");
+  el("chat-form").classList.remove("hidden");
+}
+
+function startVoiceListening() {
+  if (!state.token) return;
+  showError("chat-error", "");
+  stopSpeaking();
+  el("chat-form").classList.add("hidden");
+  el("voice-bar").classList.remove("hidden");
+  state.voiceTranscriptFinal = "";
+  el("voice-transcript-input").value = "";
+
+  const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+  if (!SpeechRecognitionCtor) {
+    el("voice-status").textContent =
+      "Voice recognition is not supported in this browser. Type your message below or use text chat.";
+    setTranscriptVisible(true);
+    el("voice-stop-btn").disabled = true;
+    el("voice-transcript-input").focus();
+    return;
+  }
+
+  setTranscriptVisible(true);
+  el("voice-stop-btn").disabled = false;
+  el("voice-status").textContent = "Listening... speak now";
+  el("voice-waveform").classList.add("active");
+
+  const recognition = new SpeechRecognitionCtor();
+  recognition.lang = "en-IN";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  state.voiceRecognition = recognition;
+  state.voiceListening = true;
+
+  recognition.onresult = (event) => {
+    let finalText = state.voiceTranscriptFinal;
+    let interimText = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const piece = event.results[i][0].transcript;
+      if (event.results[i].isFinal) {
+        finalText = `${finalText} ${piece}`.trim();
+      } else {
+        interimText = `${interimText} ${piece}`.trim();
+      }
+    }
+    state.voiceTranscriptFinal = finalText;
+    const combined = [finalText, interimText].filter(Boolean).join(" ").trim();
+    el("voice-transcript-input").value = combined;
+  };
+
+  recognition.onerror = (event) => {
+    stopRecognitionOnly();
+    el("voice-status").textContent =
+      event.error === "not-allowed"
+        ? "Microphone permission denied. You can type below or use text chat."
+        : "Voice capture stopped. Review/edit your text below or send.";
+  };
+
+  recognition.onend = () => {
+    state.voiceListening = false;
+    el("voice-waveform").classList.remove("active");
+    if (!el("voice-bar").classList.contains("hidden")) {
+      el("voice-status").textContent = "Recording stopped. Review or edit text, then send.";
+    }
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    stopRecognitionOnly();
+    el("voice-status").textContent = "Could not start microphone. Type below or use text chat.";
+  }
+}
+
+function stopVoiceListening() {
+  stopRecognitionOnly();
+  el("voice-status").textContent = "Recording stopped. Review or edit text, then send.";
+  setTranscriptVisible(true);
+  el("voice-transcript-input").focus();
+}
+
+function submitVoiceTranscript() {
+  stopRecognitionOnly();
+  const text = el("voice-transcript-input").value.trim();
+  if (!text) {
+    el("voice-status").textContent = "Speak or type a message before sending.";
+    return;
+  }
+  closeVoiceBar();
+  state.lastInputWasVoice = true;
+  sendChatMessage(text);
+}
+
+el("voice-mic-btn").addEventListener("click", startVoiceListening);
+el("voice-mode-btn").addEventListener("click", startVoiceListening);
+el("voice-cancel-btn").addEventListener("click", closeVoiceBar);
+el("voice-stop-btn").addEventListener("click", stopVoiceListening);
+el("voice-send-btn").addEventListener("click", submitVoiceTranscript);
+el("voice-transcript-toggle").addEventListener("click", () => {
+  const isHidden = el("voice-transcript-input").classList.contains("hidden");
+  setTranscriptVisible(isHidden);
+});
+el("voice-transcript-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitVoiceTranscript();
+  } else if (e.key === "Escape") {
+    closeVoiceBar();
+  }
+});
+el("voice-mute-btn").addEventListener("click", toggleVoiceMute);
+el("voice-replay-btn").addEventListener("click", replayLastResponse);
+el("voice-stop-speak-btn").addEventListener("click", stopSpeaking);

@@ -10,6 +10,8 @@ EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DIET_ALIASES = {
     "veg": "veg",
     "vegetarian": "veg",
+    "eggetarian": "eggetarian",
+    "egg": "eggetarian",
     "nonveg": "nonveg",
     "non-veg": "nonveg",
     "non_veg": "nonveg",
@@ -21,13 +23,13 @@ DIET_ALIASES = {
 
 
 def normalize_diet(value: str) -> str:
-    """Validate and normalize diet preference to veg, nonveg, or jain."""
+    """Validate and normalize diet preference to veg, jain, eggetarian, or nonveg."""
     if not isinstance(value, str):
         raise ValueError("diet must be a string")
     cleaned = value.strip().lower()
     if cleaned not in DIET_ALIASES:
         raise ValueError(
-            "Invalid diet preference. Must be vegetarian (veg), non-vegetarian (nonveg), or jain."
+            "Invalid diet preference. Must be vegetarian (veg), jain, eggetarian, or non-vegetarian (nonveg)."
         )
     return DIET_ALIASES[cleaned]
 

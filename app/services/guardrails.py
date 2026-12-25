@@ -66,6 +66,11 @@ def check_diet_compatibility(dish: Dish, user_diet: str) -> Optional[str]:
             f"'{dish.name}' ({dish.id}) is not Jain-friendly, which violates your "
             "Jain diet preference."
         )
+    if diet == "eggetarian" and dish.veg_type not in {"veg", "egg"}:
+        return (
+            f"'{dish.name}' ({dish.id}) is '{dish.veg_type}', which violates your "
+            "eggetarian diet preference (vegetarian and egg dishes only)."
+        )
     return None
 
 
@@ -158,11 +163,53 @@ def requires_high_value_confirmation(total_amount: float) -> bool:
     return total_amount > settings.HIGH_VALUE_ORDER_THRESHOLD
 
 
+# Negation, hesitation, question, conditional, or modification words that must NOT be treated as confirmation
+_NON_CONFIRM_WORDS = re.compile(
+    r"\b(no|not|never|don't|dont|didn't|didnt|won't|wont|wouldn't|wouldnt|can't|cant|cannot|"
+    r"shouldn't|shouldnt|cancel|abort|stop|wait|hold|pause|maybe|perhaps|probably|possibly|"
+    r"unsure|later|if|unless|whether|suppose|assuming|depends|change|swap|instead|remove|"
+    r"add|another|different|update|edit|modify|replace|how|what|when|why|where|which|who|"
+    r"can|could|would|should)\b",
+    re.I,
+)
+
+_NATURAL_CONFIRM_PATTERNS = [
+    re.compile(
+        r"^(yes|yeah|yep|ok|okay|sure|please|confirmed?)\b.*\b"
+        r"(confirm(ed)?|place\s+(the\s+|my\s+|this\s+)?(order|it)|go\s+ahead|proceed)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(i\s+(have\s+reviewed\b.*\band\s+)?confirm|confirm\s+(the|my|this)\s+order)\b",
+        re.I,
+    ),
+    re.compile(r"\b(please\s+)?place\s+(the\s+|my\s+|this\s+)?order(\s+now)?\b", re.I),
+    re.compile(
+        r"\bgo\s+ahead(\s+and\s+place\s+(the\s+|my\s+|this\s+)?(order|it))?\b",
+        re.I,
+    ),
+    re.compile(r"\b(please\s+)?proceed(\s+with\s+(the\s+|my\s+|this\s+)?order)?\b", re.I),
+    re.compile(r"^(yes|ok|okay|sure|please)?,?\s*(please\s+)?place\s+it$", re.I),
+]
+
+
 def is_explicit_confirmation(message: str) -> bool:
     """Check if the user message is an explicit, unambiguous order confirmation."""
-    cleaned = re.sub(r"[.!?,]+$", "", message.strip().lower())
+    raw = (message or "").strip()
+    if not raw or "?" in raw or _NON_CONFIRM_WORDS.search(raw):
+        return False
+    cleaned = re.sub(r"[.!?,]+$", "", raw.lower())
     cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned in EXPLICIT_CONFIRM_PHRASES
+    if cleaned in EXPLICIT_CONFIRM_PHRASES:
+        return True
+    if any(p.search(cleaned) for p in _NATURAL_CONFIRM_PATTERNS):
+        return True
+    clauses = [c.strip() for c in re.split(r"[.!;]+", cleaned) if c.strip()]
+    return any(
+        c in EXPLICIT_CONFIRM_PHRASES
+        or any(p.search(c) for p in _NATURAL_CONFIRM_PATTERNS)
+        for c in clauses
+    )
 
 
 def sanitize_untrusted_text(text: str) -> str:

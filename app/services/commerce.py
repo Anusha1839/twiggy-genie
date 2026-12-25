@@ -21,7 +21,11 @@ from app.models import (
     UserProfile,
 )
 from app.services.eta import calculate_delivery_eta
-from app.services.guardrails import check_allergen_compatibility, normalize_allergen_set
+from app.services.guardrails import (
+    check_allergen_compatibility,
+    check_diet_compatibility,
+    normalize_allergen_set,
+)
 
 ORDER_LIFECYCLE = [
     "PLACED",
@@ -98,6 +102,7 @@ def search_restaurants(
     cuisine: Optional[str] = None,
     veg_only: Optional[bool] = None,
     jain_only: Optional[bool] = None,
+    eggetarian_only: Optional[bool] = None,
     max_price: Optional[float] = None,
     min_rating: Optional[float] = None,
     max_eta_minutes: Optional[int] = None,
@@ -139,6 +144,8 @@ def search_restaurants(
         matching_dishes = dishes
         if veg_only:
             matching_dishes = [d for d in matching_dishes if d.veg_type == "veg"]
+        elif eggetarian_only:
+            matching_dishes = [d for d in matching_dishes if d.veg_type in {"veg", "egg"}]
         if jain_only:
             matching_dishes = [d for d in matching_dishes if d.jain_friendly]
         if max_price is not None:
@@ -186,6 +193,7 @@ def get_menu(
     restaurant_id: str,
     veg_only: Optional[bool] = None,
     jain_only: Optional[bool] = None,
+    eggetarian_only: Optional[bool] = None,
     max_price: Optional[float] = None,
     exclude_allergens: Optional[list[str]] = None,
     user: Optional[User] = None,
@@ -207,6 +215,8 @@ def get_menu(
     dishes = []
     for dish in sorted(restaurant.dishes, key=lambda d: d.id):
         if veg_only and dish.veg_type != "veg":
+            continue
+        if eggetarian_only and dish.veg_type not in {"veg", "egg"}:
             continue
         if jain_only and not dish.jain_friendly:
             continue
@@ -308,10 +318,14 @@ def add_to_cart(db: Session, user: User, dish_id: str, quantity: int = 1) -> dic
         )
 
     profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
-    if profile is not None and profile.allergens:
-        allergen_err = check_allergen_compatibility(dish, profile.allergens)
-        if allergen_err:
-            raise CommerceError(400, allergen_err)
+    if profile is not None:
+        diet_err = check_diet_compatibility(dish, profile.diet)
+        if diet_err:
+            raise CommerceError(400, diet_err)
+        if profile.allergens:
+            allergen_err = check_allergen_compatibility(dish, profile.allergens)
+            if allergen_err:
+                raise CommerceError(400, allergen_err)
 
     cart = _get_or_create_cart(db, user)
     existing_items = db.query(CartItem).filter(CartItem.cart_id == cart.id).all()

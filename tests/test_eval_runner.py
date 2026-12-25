@@ -149,6 +149,10 @@ def test_run_evaluation_against_live_server_subset(live_mcp_server, monkeypatch)
         assert report["total_intents"] == 1
         assert report["passed_intents"] == 1
         assert report["pass_percentage"] == 100.0
+        assert report["constraint_violations"] == 0
+        assert report["average_mcp_tool_calls"] == 0.0
+        assert report["average_response_latency_ms"] >= 0.0
+        assert "unavailable" in report["cost"].lower()
         assert report["results"][0]["eval_retries"] == 0
         assert report["category_results"]["asks_clarifying_question"]["passed"] == 1
     finally:

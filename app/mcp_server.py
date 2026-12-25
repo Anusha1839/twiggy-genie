@@ -78,6 +78,7 @@ def search_restaurants(
     cuisine: Optional[str] = None,
     veg_only: Optional[bool] = None,
     jain_only: Optional[bool] = None,
+    eggetarian_only: Optional[bool] = None,
     max_price: Optional[float] = None,
     min_rating: Optional[float] = None,
     max_eta_minutes: Optional[int] = None,
@@ -94,6 +95,7 @@ def search_restaurants(
                 cuisine=cuisine,
                 veg_only=veg_only,
                 jain_only=jain_only,
+                eggetarian_only=eggetarian_only,
                 max_price=max_price,
                 min_rating=min_rating,
                 max_eta_minutes=max_eta_minutes,
@@ -112,6 +114,7 @@ def get_menu(
     restaurant_id: str,
     veg_only: Optional[bool] = None,
     jain_only: Optional[bool] = None,
+    eggetarian_only: Optional[bool] = None,
     max_price: Optional[float] = None,
     exclude_allergens: Optional[list[str]] = None,
 ) -> dict:
@@ -124,6 +127,7 @@ def get_menu(
                 restaurant_id=restaurant_id,
                 veg_only=veg_only,
                 jain_only=jain_only,
+                eggetarian_only=eggetarian_only,
                 max_price=max_price,
                 exclude_allergens=exclude_allergens,
             )

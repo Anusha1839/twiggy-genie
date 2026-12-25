@@ -206,6 +206,7 @@ def run_evaluation(
             profile = intent["profile"]
             text = intent["text"]
             expect = intent.get("expect") or {}
+            t_start = time.perf_counter()
 
             # 1. Create fresh isolated evaluation user (with transient 520/5xx retry)
             eval_retries = 0
@@ -284,6 +285,27 @@ def run_evaluation(
                         follow_up_order=follow_up,
                     )
 
+            latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            tools_called = [t.get("tool") for t in (chat_data.get("tool_trace") or [])]
+            has_constraint_violation = any(
+                any(
+                    kw in f.lower()
+                    for kw in (
+                        "diet",
+                        "veg",
+                        "jain",
+                        "eggetarian",
+                        "allergen",
+                        "budget",
+                        "confirm",
+                        "injection",
+                        "isolated",
+                        "blocked",
+                    )
+                )
+                for f in failures
+            )
+
             if delay_seconds > 0:
                 time.sleep(delay_seconds)
 
@@ -302,8 +324,11 @@ def run_evaluation(
                     "expect": expect,
                     "passed": passed,
                     "failures": failures,
+                    "constraint_violation": has_constraint_violation,
                     "eval_retries": eval_retries,
-                    "tools_called": [t.get("tool") for t in (chat_data.get("tool_trace") or [])],
+                    "latency_ms": latency_ms,
+                    "tool_call_count": len(tools_called),
+                    "tools_called": tools_called,
                 }
             )
 
@@ -311,6 +336,9 @@ def run_evaluation(
     passed_count = sum(1 for r in results if r["passed"])
     failed_count = total - passed_count
     pass_pct = round((passed_count / total) * 100, 2) if total else 0.0
+    constraint_violations = sum(1 for r in results if r["constraint_violation"])
+    avg_tool_calls = round(sum(r["tool_call_count"] for r in results) / total, 2) if total else 0.0
+    avg_latency_ms = round(sum(r["latency_ms"] for r in results) / total, 2) if total else 0.0
 
     return {
         "base_url": base_url,
@@ -318,6 +346,10 @@ def run_evaluation(
         "passed_intents": passed_count,
         "failed_intents": failed_count,
         "pass_percentage": pass_pct,
+        "constraint_violations": constraint_violations,
+        "average_mcp_tool_calls": avg_tool_calls,
+        "average_response_latency_ms": avg_latency_ms,
+        "cost": "unavailable (token usage and pricing are not exposed by /api/genie/chat)",
         "category_results": category_stats,
         "failures": [r for r in results if not r["passed"]],
         "results": results,
@@ -359,6 +391,10 @@ def main() -> None:
         f"Evaluation complete: {report['passed_intents']}/{report['total_intents']} passed "
         f"({report['pass_percentage']}%)"
     )
+    print(f"Constraint violations: {report['constraint_violations']}")
+    print(f"Average MCP tool calls: {report['average_mcp_tool_calls']}")
+    print(f"Average response latency: {report['average_response_latency_ms']} ms")
+    print(f"Cost: {report['cost']}")
     print("Per-category results:")
     for cat, stats in sorted(report["category_results"].items()):
         print(f"  - {cat}: {stats['passed']}/{stats['total']} passed")
