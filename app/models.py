@@ -302,6 +302,26 @@ class HighValueOrderConfirmation(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class HiddenOrderHistory(Base):
+    """Per-user hidden terminal orders for Clear History without deleting Order rows."""
+
+    __tablename__ = "hidden_order_history"
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    order_id = Column(
+        Integer,
+        ForeignKey("orders.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    hidden_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class ConversationSession(Base):
     """Chat session owned by a single authenticated user."""
 

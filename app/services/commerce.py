@@ -13,6 +13,7 @@ from app.models import (
     Cart,
     CartItem,
     Dish,
+    HiddenOrderHistory,
     HighValueOrderConfirmation,
     Order,
     OrderConfirmation,
@@ -818,14 +819,21 @@ def _get_or_init_order_stats(db: Session, user_id: int) -> UserOrderStats:
 
 
 def get_order_history(db: Session, user: User, limit: int = 3) -> dict:
-    """Return the user's latest orders and lifetime placed/cancelled counts."""
+    """Return the user's latest visible orders and lifetime placed/cancelled counts."""
     db.expire_all()
     stats = _get_or_init_order_stats(db, user.id)
     db.commit()
+    hidden_ids = [
+        row[0]
+        for row in db.query(HiddenOrderHistory.order_id)
+        .filter(HiddenOrderHistory.user_id == user.id)
+        .all()
+    ]
+    query = db.query(Order).filter(Order.user_id == user.id)
+    if hidden_ids:
+        query = query.filter(~Order.id.in_(hidden_ids))
     recent = (
-        db.query(Order)
-        .filter(Order.user_id == user.id)
-        .order_by(Order.created_at.desc(), Order.id.desc())
+        query.order_by(Order.created_at.desc(), Order.id.desc())
         .limit(limit)
         .all()
     )
@@ -836,34 +844,34 @@ def get_order_history(db: Session, user: User, limit: int = 3) -> dict:
     }
 
 
-def clear_order_history(db: Session, user: User, keep_latest: int = 3) -> dict:
-    """Delete older DELIVERED/CANCELLED orders while preserving latest 3, active orders, and lifetime counts."""
+def clear_order_history(db: Session, user: User) -> dict:
+    """Hide all DELIVERED/CANCELLED orders from the user's visible history without deleting DB rows."""
     try:
-        stats = _get_or_init_order_stats(db, user.id)
-        latest_ids = [
+        _get_or_init_order_stats(db, user.id)
+        already_hidden = {
+            row[0]
+            for row in db.query(HiddenOrderHistory.order_id)
+            .filter(HiddenOrderHistory.user_id == user.id)
+            .all()
+        }
+        terminal_ids = [
             row[0]
             for row in db.query(Order.id)
-            .filter(Order.user_id == user.id)
-            .order_by(Order.created_at.desc(), Order.id.desc())
-            .limit(keep_latest)
+            .filter(
+                Order.user_id == user.id,
+                Order.status.in_(["DELIVERED", "CANCELLED"]),
+            )
             .all()
         ]
-        prunable_q = db.query(Order).filter(
-            Order.user_id == user.id,
-            Order.status.in_(["DELIVERED", "CANCELLED"]),
-        )
-        if latest_ids:
-            prunable_q = prunable_q.filter(~Order.id.in_(latest_ids))
-        prunable_orders = prunable_q.all()
-
-        for old_order in prunable_orders:
-            db.delete(old_order)
+        to_hide = [oid for oid in terminal_ids if oid not in already_hidden]
+        for oid in to_hide:
+            db.add(HiddenOrderHistory(user_id=user.id, order_id=oid))
 
         db.commit()
     except Exception as exc:
         db.rollback()
         raise CommerceError(500, "Failed to clear order history") from exc
 
-    history = get_order_history(db, user, limit=keep_latest)
-    history["deleted_count"] = len(prunable_orders)
+    history = get_order_history(db, user, limit=3)
+    history["cleared_count"] = len(to_hide)
     return history

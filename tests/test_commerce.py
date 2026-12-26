@@ -378,25 +378,33 @@ def test_order_history_latest_three_lifetime_counts_and_clear_history(client, db
     hist_b = client.get("/api/orders", headers=headers_b)
     assert hist_b.status_code == 200
     assert hist_b.json() == {"orders": [], "total_placed": 0, "total_cancelled": 0}
-    assert client.delete("/api/orders/history", headers=headers_b).json()["deleted_count"] == 0
+    assert client.delete("/api/orders/history", headers=headers_b).json()["cleared_count"] == 0
 
     # Add an item to User A's cart to confirm Clear History does not touch carts
     assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers_a).status_code == 201
 
-    # Clear History deletes older terminal orders (o1, o2), preserves latest 3 (o4, o5, o6) AND active o3,
-    # and preserves lifetime counts (6 placed, 2 cancelled)
+    # Clear History hides ALL completed/cancelled orders (o1, o2, o5 — including o5 in latest 3!),
+    # preserves active orders (o3, o4, o6), preserves lifetime counts (6 placed, 2 cancelled),
+    # and does NOT permanently delete Order rows from the database.
     cleared = client.delete("/api/orders/history", headers=headers_a)
     assert cleared.status_code == 200
     cdata = cleared.json()
-    assert cdata["deleted_count"] == 2
-    assert [o["order_id"] for o in cdata["orders"]] == [o6, o5, o4]
+    assert cdata["cleared_count"] == 3
+    assert [o["order_id"] for o in cdata["orders"]] == [o6, o4, o3]
     assert cdata["total_placed"] == 6
     assert cdata["total_cancelled"] == 2
 
+    # Refreshing GET /api/orders does NOT restore cleared orders
+    refreshed = client.get("/api/orders", headers=headers_a).json()
+    assert [o["order_id"] for o in refreshed["orders"]] == [o6, o4, o3]
+    assert refreshed["total_placed"] == 6
+    assert refreshed["total_cancelled"] == 2
+
+    # All 6 Order records remain intact in DB (soft-hidden per user, never permanently deleted)
     remaining_ids = {
         o.id for o in db_session.query(Order).filter(Order.user_id == user_a.id).all()
     }
-    assert remaining_ids == {o3, o4, o5, o6}
+    assert remaining_ids == {o1, o2, o3, o4, o5, o6}
     assert len(client.get("/api/cart", headers=headers_a).json()["items"]) == 1
 
 

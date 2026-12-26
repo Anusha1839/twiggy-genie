@@ -1526,7 +1526,7 @@ async function refreshOrderHistory() {
 async function clearOrderHistory() {
   if (!state.token) return;
   const confirmed = window.confirm(
-    "Clear older completed and cancelled orders? Your latest 3 orders, active orders, and lifetime counts will be preserved."
+    "Clear all completed and cancelled orders from your Order History? Active orders and lifetime counts will be preserved."
   );
   if (!confirmed) return;
   try {
