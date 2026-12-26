@@ -226,6 +226,26 @@ class Order(Base):
     )
 
 
+class UserOrderStats(Base):
+    """Persistent lifetime order counters per user (preserved across history pruning)."""
+
+    __tablename__ = "user_order_stats"
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    total_placed = Column(Integer, default=0, nullable=False)
+    total_cancelled = Column(Integer, default=0, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+
 class OrderConfirmation(Base):
     """Short-lived confirmation token tying a previewed cart snapshot to a user."""
 

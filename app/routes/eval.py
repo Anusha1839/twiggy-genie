@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import create_access_token, hash_password
 from app.database import get_db
 from app.models import Cart, User, UserProfile
-from app.schemas import EvalTokenRequest, EvalTokenResponse, ProfileResponse
+from app.schemas import EvalTokenRequest, EvalTokenResponse
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
 
@@ -57,10 +57,4 @@ def create_eval_token(
     db.refresh(profile)
 
     token = create_access_token(user_id=user.id, email=user.email, is_eval=True)
-    return EvalTokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user_id=user.id,
-        email=user.email,
-        profile=ProfileResponse.model_validate(profile),
-    )
+    return EvalTokenResponse(token=token)

@@ -139,11 +139,7 @@ class EvalTokenRequest(BaseModel):
 
 
 class EvalTokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user_id: int
-    email: str
-    profile: ProfileResponse
+    token: str
 
 
 # --- Stage 2 Commerce Schemas ---
@@ -186,3 +182,5 @@ class GenieChatResponse(BaseModel):
     order_preview: Optional[dict] = None
     requires_confirmation: bool = False
     requires_high_value_confirmation: bool = False
+    restaurants: Optional[list[dict]] = None
+    menu: Optional[dict] = None

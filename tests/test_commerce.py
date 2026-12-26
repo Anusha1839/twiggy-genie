@@ -334,3 +334,67 @@ def test_cart_fingerprint_mismatch_rejected(client, db_session):
         commerce.place_order(db_session, user, conf_id)
     assert exc_info.value.status_code == 400
     assert "cart has changed" in exc_info.value.detail.lower()
+
+
+def test_order_history_latest_three_lifetime_counts_and_clear_history(client, db_session):
+    """Verify latest 3 orders, lifetime placed/cancelled counts, Clear History pruning, and user isolation."""
+    from app.models import Order, User
+
+    _seed_sample_commerce_data(db_session)
+    headers_a = _get_auth_headers(client, "hist_a@example.com")
+    headers_b = _get_auth_headers(client, "hist_b@example.com")
+    user_a = db_session.query(User).filter(User.email == "hist_a@example.com").first()
+
+    def _place_one(headers) -> int:
+        assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers).status_code == 201
+        prev = client.post("/api/orders/preview", json={}, headers=headers)
+        assert prev.status_code == 200
+        placed = client.post("/api/orders", json={"confirmation_id": prev.json()["confirmation_id"]}, headers=headers)
+        assert placed.status_code == 201
+        return placed.json()["order_id"]
+
+    # Place 6 orders for User A:
+    # o1: CANCELLED, o2: DELIVERED, o3: PLACED (active, older than latest 3), o4: PLACED, o5: CANCELLED, o6: PLACED
+    o1 = _place_one(headers_a)
+    assert client.post(f"/api/orders/{o1}/cancel", headers=headers_a).status_code == 200
+    o2 = _place_one(headers_a)
+    for _ in range(4):
+        assert client.post(f"/api/orders/{o2}/advance", json={}, headers=headers_a).status_code == 200
+    o3 = _place_one(headers_a)  # active PLACED
+    o4 = _place_one(headers_a)
+    o5 = _place_one(headers_a)
+    assert client.post(f"/api/orders/{o5}/cancel", headers=headers_a).status_code == 200
+    o6 = _place_one(headers_a)
+
+    # User A gets latest 3 orders [o6, o5, o4] and lifetime counts 6 placed / 2 cancelled
+    hist = client.get("/api/orders", headers=headers_a)
+    assert hist.status_code == 200
+    data = hist.json()
+    assert [o["order_id"] for o in data["orders"]] == [o6, o5, o4]
+    assert data["total_placed"] == 6
+    assert data["total_cancelled"] == 2
+
+    # User B has empty isolated history and cannot affect User A
+    hist_b = client.get("/api/orders", headers=headers_b)
+    assert hist_b.status_code == 200
+    assert hist_b.json() == {"orders": [], "total_placed": 0, "total_cancelled": 0}
+    assert client.delete("/api/orders/history", headers=headers_b).json()["deleted_count"] == 0
+
+    # Add an item to User A's cart to confirm Clear History does not touch carts
+    assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers_a).status_code == 201
+
+    # Clear History deletes older terminal orders (o1, o2), preserves latest 3 (o4, o5, o6) AND active o3,
+    # and preserves lifetime counts (6 placed, 2 cancelled)
+    cleared = client.delete("/api/orders/history", headers=headers_a)
+    assert cleared.status_code == 200
+    cdata = cleared.json()
+    assert cdata["deleted_count"] == 2
+    assert [o["order_id"] for o in cdata["orders"]] == [o6, o5, o4]
+    assert cdata["total_placed"] == 6
+    assert cdata["total_cancelled"] == 2
+
+    remaining_ids = {
+        o.id for o in db_session.query(Order).filter(Order.user_id == user_a.id).all()
+    }
+    assert remaining_ids == {o3, o4, o5, o6}
+    assert len(client.get("/api/cart", headers=headers_a).json()["items"]) == 1

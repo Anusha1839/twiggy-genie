@@ -92,7 +92,7 @@ def test_mcp_host_header_dns_rebinding_protection(client):
     token = client.post(
         "/api/eval/token",
         json={"diet": "veg", "allergens": [], "city": "Bengaluru"},
-    ).json()["access_token"]
+    ).json()["token"]
 
     resp = client.post(
         "/mcp",

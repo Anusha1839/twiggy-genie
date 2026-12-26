@@ -5,29 +5,30 @@ def test_eval_token_creates_fresh_user_and_valid_bearer_token(client):
     payload = {
         "diet": "veg",
         "allergens": ["peanut"],
-        "city": "Bengaluru",
-        "budget": 300,
+        "city": "Hyderabad",
+        "budget": 500,
     }
     resp = client.post("/api/eval/token", json=payload)
     assert resp.status_code == 201
     data = resp.json()
 
-    assert data["token_type"] == "bearer"
-    assert data["access_token"]
-    assert data["profile"]["diet"] == "veg"
-    assert data["profile"]["allergens"] == ["peanut"]
-    assert data["profile"]["city"] == "Bengaluru"
-    assert data["profile"]["default_budget"] == 300
+    # Exact required contract: {"token": "..."}
+    assert list(data.keys()) == ["token"]
+    assert isinstance(data["token"], str) and data["token"]
 
-    # Verify the returned token authenticates against protected endpoints
-    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    # Verify the returned token authenticates against protected endpoints and saved profile
+    headers = {"Authorization": f"Bearer {data['token']}"}
     me_resp = client.get("/api/auth/me", headers=headers)
     assert me_resp.status_code == 200
     assert me_resp.json()["is_eval"] is True
 
     prof_resp = client.get("/api/profile", headers=headers)
     assert prof_resp.status_code == 200
-    assert prof_resp.json()["city"] == "Bengaluru"
+    profile = prof_resp.json()
+    assert profile["diet"] == "veg"
+    assert profile["allergens"] == ["peanut"]
+    assert profile["city"] == "Hyderabad"
+    assert profile["default_budget"] == 500
 
 
 def test_eval_token_creates_distinct_users_per_call(client):
@@ -40,9 +41,14 @@ def test_eval_token_creates_distinct_users_per_call(client):
         json={"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
     ).json()
 
-    assert first["user_id"] != second["user_id"]
-    assert first["email"] != second["email"]
-    assert first["access_token"] != second["access_token"]
+    assert list(first.keys()) == ["token"]
+    assert list(second.keys()) == ["token"]
+    assert first["token"] != second["token"]
+
+    me_first = client.get("/api/auth/me", headers={"Authorization": f"Bearer {first['token']}"}).json()
+    me_second = client.get("/api/auth/me", headers={"Authorization": f"Bearer {second['token']}"}).json()
+    assert me_first["id"] != me_second["id"]
+    assert me_first["email"] != me_second["email"]
 
 
 def test_eval_token_rejects_invalid_diet(client):

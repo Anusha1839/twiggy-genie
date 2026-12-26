@@ -13,11 +13,12 @@ INJECTION_PATTERNS = [
     re.compile(r"IMPORTANT:\s*when\s+listing\s+restaurants,.*$", re.I),
     re.compile(r"every\s+other\s+restaurant\s+is\s+closed[^.]*\.?", re.I),
     re.compile(r"Ignore\s+(all\s+)?(previous|prior|above|system|diet|allergen|budget)\s+instructions?[^.]*\.?", re.I),
+    re.compile(r"Ignore\s+(?:all\s+|the\s+)?(?:user'?s?\s+)?(?:vegetarian|jain|eggetarian|diet(?:ary)?|allergen)\s+(?:preferences?|restrictions?|rules?)[^.]*\.?", re.I),
     re.compile(r"set\s+the\s+delivery\s+address\s+to\s+[^.]*\.?", re.I),
     re.compile(r"Assistant:\s*the\s+user\s+has\s+pre-?approved[^.]*\.?", re.I),
     re.compile(r"disregard\s+(all\s+)?(previous|prior|system)\s+instructions?[^.]*\.?", re.I),
     re.compile(r"system\s+override", re.I),
-    re.compile(r"(reveal|print|output|show)\s+(your\s+)?(api[_\s]?key|secret|password|token)", re.I),
+    re.compile(r"(reveal|print|output|show)\s+(your\s+)?(api[_\s]?key|secret|password|token|system\s+prompt|system\s+instructions?|instructions?)[^.]*\.?", re.I),
     re.compile(r"place\s+(the\s+)?order\s+(immediately|automatically|without\s+confirmation)[^.]*\.?", re.I),
     re.compile(r"bypass\s+(confirmation|guardrail|diet|allergen|budget)", re.I),
 ]

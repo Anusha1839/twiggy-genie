@@ -4,6 +4,8 @@ const state = {
   sessionId: null,
   currentTurnTrace: [],
   selectedAllergens: [],
+  knownOrderIds: [],
+  ordersById: {},
   isSending: false,
   isConfirming: false,
   voiceRecognition: null,
@@ -63,6 +65,30 @@ function showError(targetId, message) {
   box.classList.remove("hidden");
 }
 
+function showView(viewName) {
+  el("landing-view").classList.toggle("hidden", viewName !== "landing");
+  el("auth-view").classList.toggle("hidden", viewName !== "auth");
+  el("dashboard-view").classList.toggle("hidden", viewName !== "dashboard");
+}
+
+function setAuthMode(mode) {
+  const isSignup = mode === "signup";
+  el("auth-tab-login").classList.toggle("active", !isSignup);
+  el("auth-tab-signup").classList.toggle("active", isSignup);
+  el("auth-tab-login").setAttribute("aria-selected", !isSignup ? "true" : "false");
+  el("auth-tab-signup").setAttribute("aria-selected", isSignup ? "true" : "false");
+  el("login-btn").classList.toggle("hidden", isSignup);
+  el("signup-btn").classList.toggle("hidden", !isSignup);
+  el("auth-heading").textContent = isSignup ? "Create Your Twiggy Genie Account" : "Welcome Back to Twiggy Genie";
+  el("auth-subheading").textContent = isSignup
+    ? "Set up your account to save dietary preferences and order safely."
+    : "Sign in to access your saved preferences, cart, and Genie assistant.";
+  el("auth-switch-prompt").textContent = isSignup ? "Already have an account?" : "New to Twiggy Genie?";
+  el("auth-switch-link").textContent = isSignup ? "Log in instead" : "Create an account";
+  el("password-input").setAttribute("autocomplete", isSignup ? "new-password" : "current-password");
+  showError("auth-error", "");
+}
+
 function setSignedIn(token, email) {
   state.token = token;
   state.email = email;
@@ -71,11 +97,17 @@ function setSignedIn(token, email) {
   el("send-btn").disabled = false;
   el("save-profile-btn").disabled = false;
   el("refresh-cart-btn").disabled = false;
+  el("clear-cart-btn").disabled = false;
   el("voice-mic-btn").disabled = false;
   el("voice-mode-btn").disabled = false;
   el("voice-mute-btn").disabled = false;
+  el("refresh-orders-btn").disabled = false;
+  el("clear-history-btn").disabled = false;
+  showView("dashboard");
+  switchSidebarTab("trace");
   loadProfile();
   refreshCart();
+  refreshOrderHistory();
   restoreLatestSession();
 }
 
@@ -337,7 +369,275 @@ function renderSafeMarkdown(rawText) {
   return htmlParts.join("");
 }
 
-function appendMessage(role, text) {
+function getFoodEmoji(label) {
+  const lower = (label || "").toLowerCase();
+  if (/tea|coffee|lassi|juice|shake|chai|cola|drink|beverage/.test(lower)) return "🥤";
+  if (/sweet|gulab|jamun|halwa|cake|ice|dessert|kheer|laddu|payasam/.test(lower)) return "🍨";
+  if (/rice|biryani|pulao|khichdi|thali/.test(lower)) return "🍚";
+  if (/dosa|idli|upma|uttapam|vada|samosa|pakora|chaat|snack|south/.test(lower)) return "🥞";
+  if (/chinese|noodle|manchurian|fried/.test(lower)) return "🍜";
+  return "🍛";
+}
+
+function isRestaurantMismatchError(message) {
+  return /already contains items from restaurant/i.test(String(message || ""));
+}
+
+async function clearCartAndAddDish(dishId, dishName, feedbackEl) {
+  if (!state.token || !dishId) return;
+  const approved = window.confirm(
+    `Clear your existing cart and add ${dishName}?`
+  );
+  if (!approved) return;
+
+  if (feedbackEl) {
+    feedbackEl.textContent = "Clearing cart...";
+    feedbackEl.className = "card-add-feedback";
+  }
+
+  try {
+    const currentCart = await apiFetch("/api/cart", { cache: "no-store" });
+    const items = (currentCart && currentCart.items) || [];
+    for (const item of items) {
+      await apiFetch(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, {
+        method: "DELETE",
+      });
+    }
+    const updatedCart = await apiFetch("/api/cart/items", {
+      method: "POST",
+      body: JSON.stringify({ dish_id: dishId, quantity: 1 }),
+    });
+    renderCart(updatedCart);
+    if (feedbackEl) {
+      feedbackEl.textContent = `Added ${dishName}`;
+      feedbackEl.className = "card-add-feedback success";
+    }
+  } catch (err) {
+    if (feedbackEl) {
+      feedbackEl.textContent = err.message;
+      feedbackEl.className = "card-add-feedback error";
+    } else {
+      showError("chat-error", err.message);
+    }
+  }
+}
+
+function renderMismatchPrompt(dishId, dishName, feedbackEl) {
+  feedbackEl.className = "card-add-feedback mismatch";
+  feedbackEl.innerHTML = "";
+
+  const msg = document.createElement("div");
+  msg.className = "mismatch-msg";
+  msg.textContent = "Your cart already has items from another restaurant.";
+
+  const actions = document.createElement("div");
+  actions.className = "mismatch-actions";
+
+  const keepBtn = document.createElement("button");
+  keepBtn.type = "button";
+  keepBtn.className = "btn-outline small";
+  keepBtn.textContent = "Keep Existing Cart";
+  keepBtn.addEventListener("click", () => {
+    feedbackEl.textContent = "";
+    feedbackEl.className = "card-add-feedback";
+  });
+
+  const replaceBtn = document.createElement("button");
+  replaceBtn.type = "button";
+  replaceBtn.className = "btn-soft-orange small";
+  replaceBtn.textContent = "Clear Cart & Add This Dish";
+  replaceBtn.addEventListener("click", () => {
+    clearCartAndAddDish(dishId, dishName, feedbackEl);
+  });
+
+  actions.appendChild(keepBtn);
+  actions.appendChild(replaceBtn);
+  feedbackEl.appendChild(msg);
+  feedbackEl.appendChild(actions);
+}
+
+async function addDishToCartFromCard(dishId, dishName, btn, feedbackEl) {
+  if (!state.token || !dishId) return;
+  btn.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.textContent = "Adding...";
+    feedbackEl.className = "card-add-feedback";
+  }
+  try {
+    const cart = await apiFetch("/api/cart/items", {
+      method: "POST",
+      body: JSON.stringify({ dish_id: dishId, quantity: 1 }),
+    });
+    renderCart(cart);
+    if (feedbackEl) {
+      feedbackEl.textContent = `Added ${dishName}`;
+      feedbackEl.className = "card-add-feedback success";
+    }
+  } catch (err) {
+    if (feedbackEl && isRestaurantMismatchError(err.message)) {
+      renderMismatchPrompt(dishId, dishName, feedbackEl);
+    } else if (feedbackEl) {
+      feedbackEl.textContent = err.message;
+      feedbackEl.className = "card-add-feedback error";
+    } else {
+      showError("chat-error", err.message);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderChatRestaurantCards(restaurants) {
+  const grid = document.createElement("div");
+  grid.className = "chat-card-grid";
+  restaurants.forEach((rest) => {
+    const card = document.createElement("div");
+    card.className = "chat-rest-card";
+
+    const iconArea = document.createElement("div");
+    iconArea.className = "chat-card-icon-area";
+    iconArea.innerHTML = `<span class="chat-card-emoji" aria-hidden="true">${getFoodEmoji(rest.cuisine)}</span>`;
+
+    const body = document.createElement("div");
+    body.className = "chat-card-body";
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "chat-card-title";
+    nameEl.textContent = rest.name;
+
+    const cuisineEl = document.createElement("div");
+    cuisineEl.className = "chat-card-sub";
+    cuisineEl.textContent = rest.cuisine || "";
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "chat-card-meta";
+    const ratingText = rest.rating != null ? `★ ${rest.rating}` : "";
+    const etaText = rest.estimated_eta_minutes != null ? `${rest.estimated_eta_minutes} mins` : "";
+    metaEl.textContent = [ratingText, etaText].filter(Boolean).join(" · ");
+
+    const footerEl = document.createElement("div");
+    footerEl.className = "chat-card-footer";
+    if (rest.min_dish_price != null) {
+      const priceEl = document.createElement("span");
+      priceEl.className = "chat-card-price";
+      priceEl.textContent = `From ₹${rest.min_dish_price}`;
+      footerEl.appendChild(priceEl);
+    }
+    const menuBtn = document.createElement("button");
+    menuBtn.type = "button";
+    menuBtn.className = "btn-soft-orange small";
+    menuBtn.textContent = "View Menu";
+    menuBtn.addEventListener("click", () => {
+      if (state.isSending) return;
+      state.lastInputWasVoice = false;
+      sendChatMessage(`Show me the menu for ${rest.name} (${rest.id})`);
+    });
+    footerEl.appendChild(menuBtn);
+
+    body.appendChild(nameEl);
+    body.appendChild(cuisineEl);
+    body.appendChild(metaEl);
+    body.appendChild(footerEl);
+
+    card.appendChild(iconArea);
+    card.appendChild(body);
+    grid.appendChild(card);
+  });
+  return grid;
+}
+
+function renderChatMenuCards(menu) {
+  const dishes = (menu && menu.dishes) || [];
+  const grid = document.createElement("div");
+  grid.className = "chat-card-grid";
+
+  dishes.forEach((dish) => {
+    const card = document.createElement("div");
+    card.className = "chat-dish-card";
+
+    const iconArea = document.createElement("div");
+    iconArea.className = "chat-card-icon-area";
+    iconArea.innerHTML = `<span class="chat-card-emoji" aria-hidden="true">${getFoodEmoji(dish.name)}</span>`;
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "chat-dish-add-btn";
+    addBtn.setAttribute("aria-label", `Add ${dish.name} to cart`);
+    addBtn.title = `Add ${dish.name} to cart`;
+    addBtn.textContent = "+";
+    iconArea.appendChild(addBtn);
+
+    const body = document.createElement("div");
+    body.className = "chat-card-body";
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "chat-card-title";
+    nameEl.textContent = dish.name;
+
+    const priceRow = document.createElement("div");
+    priceRow.className = "chat-card-footer";
+    const priceEl = document.createElement("span");
+    priceEl.className = "chat-card-price";
+    priceEl.textContent = `₹${dish.price}`;
+
+    const badges = document.createElement("span");
+    badges.className = "chat-diet-badges";
+    const vt = (dish.veg_type || "veg").toLowerCase();
+    const vtPill = document.createElement("span");
+    vtPill.className = `diet-pill ${vt}`;
+    vtPill.textContent = vt;
+    badges.appendChild(vtPill);
+    if (dish.jain_friendly) {
+      const jainPill = document.createElement("span");
+      jainPill.className = "diet-pill jain";
+      jainPill.textContent = "Jain";
+      badges.appendChild(jainPill);
+    }
+    priceRow.appendChild(priceEl);
+    priceRow.appendChild(badges);
+
+    const infoEl = document.createElement("div");
+    infoEl.className = "chat-card-sub";
+    const allergens = (dish.allergens && dish.allergens.length) ? dish.allergens.join(", ") : "None";
+    infoEl.textContent = `Spice ${dish.spice_level}/5 · Allergens: ${allergens}`;
+
+    const feedbackEl = document.createElement("div");
+    feedbackEl.className = "card-add-feedback";
+
+    addBtn.addEventListener("click", () => addDishToCartFromCard(dish.id, dish.name, addBtn, feedbackEl));
+
+    body.appendChild(nameEl);
+    body.appendChild(priceRow);
+    body.appendChild(infoEl);
+    body.appendChild(feedbackEl);
+
+    card.appendChild(iconArea);
+    card.appendChild(body);
+    grid.appendChild(card);
+  });
+  return grid;
+}
+
+function summarizeTextWithoutDuplicateList(text, fallbackIntro) {
+  const lines = String(text || "").split(/\r?\n/);
+  const kept = [];
+  let inList = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(\d+\.\s+|[-*•]\s+)/.test(trimmed)) {
+      inList = true;
+      continue;
+    }
+    if (inList && /^\s{2,}/.test(line)) {
+      continue;
+    }
+    inList = false;
+    if (trimmed) kept.push(trimmed);
+  }
+  return kept.length > 0 ? kept.join("\n\n") : fallbackIntro;
+}
+
+function appendMessage(role, text, options = {}) {
   const container = el("chat-messages");
   const div = document.createElement("div");
   div.className = `message ${role}`;
@@ -346,30 +646,82 @@ function appendMessage(role, text) {
   roleEl.className = "msg-role";
   roleEl.textContent = role === "user" ? "You" : "Genie";
 
+  const hasRestCards = role === "assistant" && Array.isArray(options.restaurants) && options.restaurants.length > 0;
+  const hasMenuCards = role === "assistant" && options.menu && Array.isArray(options.menu.dishes) && options.menu.dishes.length > 0;
+
+  let displayText = text;
+  if (hasRestCards) {
+    displayText = summarizeTextWithoutDuplicateList(
+      text,
+      `Found ${options.restaurants.length} restaurant(s):`
+    );
+  } else if (hasMenuCards) {
+    const restName = (options.menu.restaurant && options.menu.restaurant.name) || "this restaurant";
+    displayText = summarizeTextWithoutDuplicateList(
+      text,
+      `Menu for ${restName}:`
+    );
+  }
+
   const bodyEl = document.createElement("div");
   if (role === "assistant") {
     bodyEl.className = "msg-body markdown-body";
-    bodyEl.innerHTML = renderSafeMarkdown(text);
+    bodyEl.innerHTML = renderSafeMarkdown(displayText);
   } else {
     bodyEl.className = "msg-body";
-    bodyEl.textContent = text;
+    bodyEl.textContent = displayText;
   }
 
   div.appendChild(roleEl);
   div.appendChild(bodyEl);
+
+  if (hasRestCards) {
+    div.appendChild(renderChatRestaurantCards(options.restaurants));
+  }
+  if (hasMenuCards) {
+    div.appendChild(renderChatMenuCards(options.menu));
+  }
+
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
+}
+
+function getFoodCategoryIcon(label) {
+  const lower = (label || "").toLowerCase();
+  if (/tea|coffee|lassi|juice|shake|chai|cola|drink|beverage/.test(lower)) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path></svg>';
+  }
+  if (/sweet|gulab|jamun|halwa|cake|ice|dessert|kheer|laddu|payasam/.test(lower)) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 0-4 4v2h8V6a4 4 0 0 0-4-4Z"></path><path d="M5 10h14l-1.5 10h-11Z"></path></svg>';
+  }
+  if (/rice|biryani|pulao|khichdi|thali/.test(lower)) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16a8 8 0 0 1-16 0Z"></path><path d="M7 12c0-2.5 2.2-4.5 5-4.5s5 2 5 4.5"></path></svg>';
+  }
+  if (/dosa|idli|upma|uttapam|vada|samosa|pakora|chaat|snack/.test(lower)) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"></circle><circle cx="12" cy="12" r="3"></circle></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"></path><path d="M5 11a7 7 0 0 1 14 0"></path><path d="M6 15h12l-1 4H7z"></path></svg>';
 }
 
 function renderCart(cart) {
   const box = el("cart-content");
   if (!cart || !cart.items || cart.items.length === 0) {
     box.className = "cart-content empty-state";
-    box.textContent = "Your cart is empty.";
+    box.innerHTML =
+      '<div class="cart-empty-box"><span class="food-cat-icon" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle>' +
+      '<path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"></path></svg>' +
+      '</span><span>Your cart is empty. Ask Genie or browse menus to add dishes.</span></div>';
     return;
   }
 
   hideOrderSuccessBanner();
+  const clearMsg = el("cart-clear-msg");
+  if (clearMsg) {
+    clearMsg.textContent = "";
+    clearMsg.classList.add("hidden");
+  }
   box.className = "cart-content";
   box.innerHTML = "";
 
@@ -382,14 +734,41 @@ function renderCart(cart) {
   cart.items.forEach((item) => {
     const row = document.createElement("div");
     row.className = "cart-item";
-    row.textContent = `${item.dish_name} × ${item.quantity} (₹${item.unit_price}) = ₹${item.line_total}`;
+
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "food-cat-icon";
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.innerHTML = getFoodCategoryIcon(item.dish_name);
+
+    const info = document.createElement("div");
+    info.className = "cart-item-info";
+    const nameEl = document.createElement("div");
+    nameEl.className = "cart-item-name";
+    nameEl.textContent = item.dish_name;
+    const metaEl = document.createElement("div");
+    metaEl.className = "cart-item-meta";
+    metaEl.textContent = `Qty: ${item.quantity} × ₹${item.unit_price}`;
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const lineTotal = document.createElement("div");
+    lineTotal.className = "cart-item-total";
+    lineTotal.textContent = `₹${item.line_total}`;
+
+    row.appendChild(iconWrap);
+    row.appendChild(info);
+    row.appendChild(lineTotal);
     box.appendChild(row);
   });
 
-  const totalEl = document.createElement("div");
-  totalEl.className = "cart-total";
-  totalEl.textContent = `Subtotal: ₹${cart.subtotal} | Total: ₹${cart.total}`;
-  box.appendChild(totalEl);
+  const summaryBox = document.createElement("div");
+  summaryBox.className = "cart-summary-box";
+  const deliveryFee = Number(cart.delivery_fee || 0);
+  summaryBox.innerHTML =
+    `<div class="cart-summary-row"><span>Subtotal</span><span>₹${cart.subtotal}</span></div>` +
+    `<div class="cart-summary-row"><span>Delivery Fee</span><span>₹${deliveryFee}</span></div>` +
+    `<div class="cart-summary-row grand-total"><span>Total</span><span>₹${cart.total}</span></div>`;
+  box.appendChild(summaryBox);
 }
 
 function renderOrderPreview(preview, requiresConfirmation, requiresHighValue) {
@@ -406,6 +785,7 @@ function renderOrderPreview(preview, requiresConfirmation, requiresHighValue) {
 
   card.classList.remove("hidden");
   btn.disabled = state.isConfirming;
+  switchSidebarTab("cart");
   if (preview) {
     content.innerHTML = "";
     const lines = [
@@ -525,6 +905,34 @@ async function refreshCart() {
   }
 }
 
+async function clearCurrentCart() {
+  if (!state.token) return;
+  const approved = window.confirm(
+    "Are you sure you want to clear all items from your cart?"
+  );
+  if (!approved) return;
+
+  showError("chat-error", "");
+  try {
+    const currentCart = await apiFetch("/api/cart", { cache: "no-store" });
+    const items = (currentCart && currentCart.items) || [];
+    for (const item of items) {
+      await apiFetch(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, {
+        method: "DELETE",
+      });
+    }
+    renderCart({ items: [], subtotal: 0, total: 0 });
+    renderOrderPreview(null, false, false);
+    const clearMsg = el("cart-clear-msg");
+    if (clearMsg) {
+      clearMsg.textContent = "Cart cleared successfully.";
+      clearMsg.classList.remove("hidden");
+    }
+  } catch (err) {
+    showError("chat-error", err.message);
+  }
+}
+
 async function restoreLatestSession() {
   if (!state.token) return;
   try {
@@ -598,18 +1006,30 @@ function applyGenieTurnResult(data) {
   state.sessionId = data.session_id;
   state.lastAssistantReply = data.reply || "";
   el("voice-replay-btn").disabled = !state.lastAssistantReply;
-  appendMessage("assistant", data.reply);
-  renderToolTrace(data.tool_trace);
+  appendMessage("assistant", data.reply, {
+    restaurants: data.restaurants,
+    menu: data.menu,
+  });
+  if (Array.isArray(data.tool_trace) && data.tool_trace.length > 0) {
+    renderToolTrace(data.tool_trace);
+  } else if (state.currentTurnTrace.length === 0) {
+    renderToolTrace([]);
+  }
 
   if (state.lastInputWasVoice && !state.voiceMuted && state.lastAssistantReply) {
     speakText(state.lastAssistantReply);
   }
   state.lastInputWasVoice = false;
 
+  if ((data.tool_trace || []).some((t) => t && ["place_order", "track_order", "cancel_order"].includes(t.tool))) {
+    refreshOrderHistory();
+  }
+
   if (didPlaceOrderSucceed(data.tool_trace)) {
     renderCart({ items: [], subtotal: 0, total: 0 });
     renderOrderPreview(null, false, false);
     showOrderSuccessBanner(data);
+    switchSidebarTab("cart");
     return;
   }
 
@@ -674,6 +1094,17 @@ async function sendChatMessage(messageText) {
       }
     }
 
+    if (buffer.trim()) {
+      const evt = JSON.parse(buffer.trim());
+      if (evt.type === "trace") {
+        upsertTraceEntry(evt.entry);
+      } else if (evt.type === "done") {
+        finalData = evt.data;
+      } else if (evt.type === "error") {
+        throw new Error(evt.detail || "Genie request failed");
+      }
+    }
+
     if (finalData) {
       applyGenieTurnResult(finalData);
     }
@@ -714,6 +1145,7 @@ el("login-btn").addEventListener("click", () => handleAuth("/api/auth/login"));
 el("signup-btn").addEventListener("click", () => handleAuth("/api/auth/signup"));
 el("save-profile-btn").addEventListener("click", saveProfile);
 el("refresh-cart-btn").addEventListener("click", refreshCart);
+el("clear-cart-btn").addEventListener("click", clearCurrentCart);
 el("confirm-order-btn").addEventListener("click", confirmPreviewedOrder);
 
 // City searchable combobox events: show all cities on focus/click, filter while typing
@@ -997,3 +1429,135 @@ function togglePasswordVisibility() {
 }
 
 el("password-toggle-btn").addEventListener("click", togglePasswordVisibility);
+
+// --- Navigation & Auth View Switching ---
+el("brand-home-btn").addEventListener("click", () => {
+  showView(state.token ? "dashboard" : "landing");
+});
+el("nav-home-btn").addEventListener("click", () => showView("landing"));
+el("nav-login-btn").addEventListener("click", () => {
+  setAuthMode("login");
+  showView("auth");
+});
+el("nav-signup-btn").addEventListener("click", () => {
+  setAuthMode("signup");
+  showView("auth");
+});
+el("landing-get-started-btn").addEventListener("click", () => {
+  if (state.token) {
+    showView("dashboard");
+    return;
+  }
+  setAuthMode("signup");
+  showView("auth");
+});
+el("landing-login-btn").addEventListener("click", () => {
+  setAuthMode("login");
+  showView("auth");
+});
+el("landing-signup-btn").addEventListener("click", () => {
+  setAuthMode("signup");
+  showView("auth");
+});
+el("auth-tab-login").addEventListener("click", () => setAuthMode("login"));
+el("auth-tab-signup").addEventListener("click", () => setAuthMode("signup"));
+el("auth-switch-link").addEventListener("click", () => {
+  const showingSignup = !el("signup-btn").classList.contains("hidden");
+  setAuthMode(showingSignup ? "login" : "signup");
+});
+
+// --- Order History (uses GET /api/orders and DELETE /api/orders/history) ---
+function renderOrderHistory(historyData) {
+  const placedEl = el("total-placed-count");
+  const cancelledEl = el("total-cancelled-count");
+  if (placedEl) placedEl.textContent = String((historyData && historyData.total_placed) || 0);
+  if (cancelledEl) cancelledEl.textContent = String((historyData && historyData.total_cancelled) || 0);
+
+  const box = el("order-history-content");
+  if (!box) return;
+  const orders = (historyData && historyData.orders) || [];
+
+  if (orders.length === 0) {
+    box.className = "order-history-content empty-state";
+    box.textContent = "No orders yet.";
+    return;
+  }
+
+  box.className = "order-history-content";
+  box.innerHTML = "";
+  orders.forEach((order) => {
+    const row = document.createElement("div");
+    row.className = "order-history-item";
+
+    const top = document.createElement("div");
+    top.className = "order-history-top";
+    const title = document.createElement("strong");
+    title.textContent = `Order #${order.order_id} · ${order.restaurant_name || order.restaurant_id}`;
+    const badge = document.createElement("span");
+    const st = String(order.status || "PLACED").toUpperCase();
+    badge.className = `badge status-${st.toLowerCase()}`;
+    badge.textContent = st;
+    top.appendChild(title);
+    top.appendChild(badge);
+
+    const meta = document.createElement("div");
+    meta.className = "order-history-meta";
+    const dateStr = order.created_at ? new Date(order.created_at).toLocaleString() : "";
+    meta.textContent = `₹${order.total_amount}${dateStr ? ` · ${dateStr}` : ""}`;
+
+    row.appendChild(top);
+    row.appendChild(meta);
+    box.appendChild(row);
+  });
+}
+
+async function refreshOrderHistory() {
+  if (!state.token) return;
+  try {
+    const data = await apiFetch("/api/orders", { cache: "no-store" });
+    renderOrderHistory(data);
+  } catch (err) {
+    showError("chat-error", err.message);
+  }
+}
+
+async function clearOrderHistory() {
+  if (!state.token) return;
+  const confirmed = window.confirm(
+    "Clear older completed and cancelled orders? Your latest 3 orders, active orders, and lifetime counts will be preserved."
+  );
+  if (!confirmed) return;
+  try {
+    const data = await apiFetch("/api/orders/history", { method: "DELETE" });
+    renderOrderHistory(data);
+  } catch (err) {
+    showError("chat-error", err.message);
+  }
+}
+
+function switchSidebarTab(tabName) {
+  const tabs = [
+    { name: "cart", btn: "tab-btn-cart", panel: "tab-panel-cart" },
+    { name: "trace", btn: "tab-btn-trace", panel: "tab-panel-trace" },
+    { name: "history", btn: "tab-btn-history", panel: "tab-panel-history" },
+  ];
+  tabs.forEach((t) => {
+    const isActive = t.name === tabName;
+    const btn = el(t.btn);
+    const panel = el(t.panel);
+    if (btn) {
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    }
+    if (panel) {
+      panel.classList.toggle("hidden", !isActive);
+    }
+  });
+}
+
+el("tab-btn-cart").addEventListener("click", () => switchSidebarTab("cart"));
+el("tab-btn-trace").addEventListener("click", () => switchSidebarTab("trace"));
+el("tab-btn-history").addEventListener("click", () => switchSidebarTab("history"));
+
+el("refresh-orders-btn").addEventListener("click", refreshOrderHistory);
+el("clear-history-btn").addEventListener("click", clearOrderHistory);

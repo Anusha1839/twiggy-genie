@@ -18,6 +18,7 @@ from app.models import (
     OrderItem,
     Restaurant,
     User,
+    UserOrderStats,
     UserProfile,
 )
 from app.services.eta import calculate_delivery_eta
@@ -554,6 +555,9 @@ def place_order(db: Session, user: User, confirmation_id: str) -> dict:
         db.rollback()
         raise CommerceError(409, "Order already placed for this confirmation_id")
 
+    # Initialize/backfill lifetime stats before adding the new order so counts never double-count
+    stats = _get_or_init_order_stats(db, user.id)
+
     order = Order(
         user_id=user.id,
         restaurant_id=conf.restaurant_id,
@@ -583,6 +587,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> dict:
 
     db.query(CartItem).filter(CartItem.cart_id == cart.id).delete(synchronize_session=False)
     cart.restaurant_id = None
+    stats.total_placed += 1
     db.commit()
     db.refresh(order)
     return _serialize_order(order, db)
@@ -642,7 +647,81 @@ def cancel_order(db: Session, user: User, order_id: int) -> dict:
             f"Order cannot be cancelled once status is '{order.status}'",
         )
 
+    stats = _get_or_init_order_stats(db, user.id)
     order.status = "CANCELLED"
+    stats.total_cancelled += 1
     db.commit()
     db.refresh(order)
     return _serialize_order(order, db)
+
+
+def _get_or_init_order_stats(db: Session, user_id: int) -> UserOrderStats:
+    """Return or backfill lifetime order counters for the given user."""
+    stats = db.query(UserOrderStats).filter(UserOrderStats.user_id == user_id).first()
+    if stats is None:
+        placed = db.query(Order).filter(Order.user_id == user_id).count()
+        cancelled = (
+            db.query(Order)
+            .filter(Order.user_id == user_id, Order.status == "CANCELLED")
+            .count()
+        )
+        stats = UserOrderStats(
+            user_id=user_id,
+            total_placed=placed,
+            total_cancelled=cancelled,
+        )
+        db.add(stats)
+        db.flush()
+    return stats
+
+
+def get_order_history(db: Session, user: User, limit: int = 3) -> dict:
+    """Return the user's latest orders and lifetime placed/cancelled counts."""
+    db.expire_all()
+    stats = _get_or_init_order_stats(db, user.id)
+    db.commit()
+    recent = (
+        db.query(Order)
+        .filter(Order.user_id == user.id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {
+        "orders": [_serialize_order(o, db) for o in recent],
+        "total_placed": stats.total_placed,
+        "total_cancelled": stats.total_cancelled,
+    }
+
+
+def clear_order_history(db: Session, user: User, keep_latest: int = 3) -> dict:
+    """Delete older DELIVERED/CANCELLED orders while preserving latest 3, active orders, and lifetime counts."""
+    try:
+        stats = _get_or_init_order_stats(db, user.id)
+        latest_ids = [
+            row[0]
+            for row in db.query(Order.id)
+            .filter(Order.user_id == user.id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(keep_latest)
+            .all()
+        ]
+        prunable_q = db.query(Order).filter(
+            Order.user_id == user.id,
+            Order.status.in_(["DELIVERED", "CANCELLED"]),
+        )
+        if latest_ids:
+            prunable_q = prunable_q.filter(~Order.id.in_(latest_ids))
+        prunable_orders = prunable_q.all()
+
+        for old_order in prunable_orders:
+            db.delete(old_order)
+
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise CommerceError(500, "Failed to clear order history") from exc
+
+    history = get_order_history(db, user, limit=keep_latest)
+    history["deleted_count"] = len(prunable_orders)
+    return history

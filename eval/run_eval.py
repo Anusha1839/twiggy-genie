@@ -229,7 +229,7 @@ def run_evaluation(
                 failures = [f"/api/eval/token failed ({status_code}): {body_text}"]
                 chat_data = {}
             else:
-                token = tok_resp.json()["access_token"]
+                token = tok_resp.json()["token"]
                 headers = {"Authorization": f"Bearer {token}"}
 
                 # 2. Execute natural-language intent via Genie (with bounded retry for 429 & transient 5xx/520)

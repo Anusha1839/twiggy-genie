@@ -111,12 +111,12 @@ def test_mcp_full_authenticated_workflow(live_mcp_server):
         f"{live_mcp_server}/api/eval/token",
         json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
         timeout=15.0,
-    ).json()["access_token"]
+    ).json()["token"]
     token_b = httpx.post(
         f"{live_mcp_server}/api/eval/token",
         json={"diet": "nonveg", "allergens": [], "city": "Mumbai"},
         timeout=15.0,
-    ).json()["access_token"]
+    ).json()["token"]
 
     async def run_flow():
         # Connect User A over real Streamable HTTP MCP client

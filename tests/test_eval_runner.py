@@ -217,7 +217,7 @@ def test_eval_runner_retries_cloudflare_520_on_eval_token(monkeypatch):
         def post(self, path, headers=None, json=None):
             self.calls += 1
             sc = self.statuses.pop(0)
-            return httpx.Response(sc, json={"access_token": "tok"} if sc == 201 else None)
+            return httpx.Response(sc, json={"token": "tok"} if sc == 201 else None)
 
     # Recovers after 1 Cloudflare 520
     c_ok = _FakeClient([520, 201])

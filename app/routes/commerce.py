@@ -181,6 +181,30 @@ def place_user_order(
         _raise_http(exc)
 
 
+@router.get("/orders")
+def list_order_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return the logged-in user's latest 3 orders and lifetime placed/cancelled counts."""
+    try:
+        return commerce.get_order_history(db=db, user=current_user, limit=3)
+    except commerce.CommerceError as exc:
+        _raise_http(exc)
+
+
+@router.delete("/orders/history")
+def clear_user_order_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Prune older completed/cancelled orders while preserving latest 3, active orders, and lifetime counts."""
+    try:
+        return commerce.clear_order_history(db=db, user=current_user, keep_latest=3)
+    except commerce.CommerceError as exc:
+        _raise_http(exc)
+
+
 @router.get("/orders/{order_id}")
 def get_order_status(
     order_id: int,

@@ -4,211 +4,364 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Twiggy Genie — AI Food Ordering</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
+  <!-- Top Navigation -->
   <header class="topbar">
-    <div class="brand">Twiggy Genie</div>
-    <div id="auth-status" class="auth-status">Not signed in</div>
+    <div class="topbar-inner">
+      <button id="brand-home-btn" type="button" class="brand-btn" aria-label="Twiggy Genie Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3c-4.5 0-8 3.2-8 7.5 0 2.7 1.4 5 3.6 6.3L7 21h10l-.6-4.2c2.2-1.3 3.6-3.6 3.6-6.3C20 6.2 16.5 3 12 3z"></path>
+            <path d="M9 10h6"></path>
+          </svg>
+        </span>
+        <span class="brand-text">Twiggy Genie</span>
+      </button>
+
+      <nav class="topbar-nav" aria-label="Primary navigation">
+        <button id="nav-home-btn" type="button" class="nav-link">Home</button>
+        <button id="nav-login-btn" type="button" class="nav-link">Log In</button>
+        <button id="nav-signup-btn" type="button" class="btn-soft-orange small">Sign Up</button>
+        <div id="auth-status" class="auth-status">Not signed in</div>
+      </nav>
+    </div>
   </header>
 
   <main class="container">
-    <!-- Auth & Profile Section -->
-    <section id="auth-panel" class="card auth-panel">
-      <h2>Sign In or Create Account</h2>
-      <div class="auth-row">
-        <input id="email-input" type="email" placeholder="Email (e.g. student@example.com)" />
-        <div class="password-field">
-          <input id="password-input" type="password" placeholder="Password (min 6 chars)" />
-          <button
-            id="password-toggle-btn"
-            type="button"
-            class="password-toggle-btn"
-            aria-label="Show password"
-            aria-pressed="false"
-            title="Show password"
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-              <circle cx="12" cy="12" r="3"></circle>
+    <!-- 1. Landing Page View -->
+    <section id="landing-view" class="landing-view">
+      <div class="hero-card card">
+        <div class="hero-badge">AI Food Ordering Over MCP</div>
+        <h1>Order Smarter with <span class="accent-text">Twiggy Genie</span></h1>
+        <p class="hero-subtitle">
+          Discover local restaurants, check real menus, enforce your dietary and allergen
+          preferences automatically, and confirm every order safely through natural conversation or voice.
+        </p>
+        <div class="hero-actions">
+          <button id="landing-get-started-btn" type="button" class="btn-primary btn-lg">Get Started</button>
+          <button id="landing-login-btn" type="button" class="btn-outline btn-lg">Log In</button>
+          <button id="landing-signup-btn" type="button" class="btn-soft-orange btn-lg">Create Account</button>
+        </div>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card card">
+          <div class="feature-icon sage" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
             </svg>
-          </button>
-        </div>
-        <button id="login-btn" type="button">Log In</button>
-        <button id="signup-btn" type="button" class="secondary">Sign Up</button>
-      </div>
-      <div class="auth-row profile-row">
-        <select id="diet-select" aria-label="Diet preference">
-          <option value="veg">Vegetarian (veg)</option>
-          <option value="jain">Jain (jain)</option>
-          <option value="eggetarian">Eggetarian (eggetarian)</option>
-          <option value="nonveg">Non-Vegetarian (nonveg)</option>
-        </select>
-
-        <div id="city-combobox" class="combobox">
-          <div class="combobox-input-row">
-            <input
-              id="city-input"
-              type="text"
-              placeholder="Select or type city"
-              value="Bengaluru"
-              autocomplete="off"
-              aria-label="City"
-            />
-            <button
-              id="city-toggle-btn"
-              type="button"
-              class="combobox-toggle"
-              aria-label="Show cities"
-              tabindex="-1"
-            >▾</button>
           </div>
-          <div id="city-dropdown" class="dropdown-list hidden" role="listbox"></div>
-        </div>
+          <h3>Conversational AI Ordering</h3>
+          <p>Search cuisines, compare dish prices, adjust cart quantities, and track orders using natural language.</p>
+        </article>
 
-        <div id="allergen-picker" class="multi-select">
-          <div id="allergen-chips" class="chip-list"></div>
-          <div class="allergen-input-row">
-            <input
-              id="allergen-input"
-              type="text"
-              placeholder="Search or add allergen..."
-              autocomplete="off"
-              aria-label="Allergens"
-            />
-            <button id="add-allergen-btn" type="button" class="secondary small">Add</button>
+        <article class="feature-card card">
+          <div class="feature-icon orange" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
           </div>
-          <div id="allergen-dropdown" class="dropdown-list hidden" role="listbox"></div>
-        </div>
+          <h3>Dietary &amp; Allergen Guardrails</h3>
+          <p>Supports Vegetarian, Jain, Eggetarian, and Non-Vegetarian profiles with strict backend allergen and budget protection.</p>
+        </article>
 
-        <input id="budget-input" type="number" min="0" placeholder="Budget (₹)" />
-        <button id="save-profile-btn" type="button" class="secondary" disabled>Save Profile</button>
-      </div>
-      <div id="auth-error" class="error-banner hidden"></div>
-    </section>
-
-    <!-- Main Workspace -->
-    <div class="workspace">
-      <!-- Chat Column -->
-      <section class="card chat-panel">
-        <div class="panel-header">
-          <h2>Chat with Genie</h2>
-          <div class="chat-header-actions">
-            <button id="voice-mute-btn" type="button" class="secondary small" title="Mute or unmute voice responses" disabled>🔊 Voice On</button>
-            <button id="voice-replay-btn" type="button" class="secondary small" title="Replay last Genie response" disabled>↻ Replay</button>
-            <button id="voice-stop-speak-btn" type="button" class="secondary small hidden" title="Stop speaking">■ Stop</button>
-            <button id="new-chat-btn" type="button" class="secondary small">New Chat</button>
-          </div>
-        </div>
-
-        <div id="chat-messages" class="chat-messages">
-          <div class="message assistant">
-            <div class="msg-role">Genie</div>
-            <div class="msg-body">Sign in above, then ask me to find restaurants, check menus, or build your order.</div>
-          </div>
-        </div>
-
-        <div id="loading-indicator" class="loading hidden">Genie is thinking...</div>
-        <div id="chat-error" class="error-banner hidden"></div>
-
-        <!-- Active Voice Listening & Live Transcription Bar -->
-        <div id="voice-bar" class="voice-bar hidden" role="region" aria-label="Voice assistant">
-          <div id="voice-tooltip" class="voice-tooltip">
-            <button id="voice-transcript-toggle" type="button" class="voice-tooltip-btn">
-              Click to see live transcription
-            </button>
-          </div>
-          <div class="voice-pill">
-            <button id="voice-cancel-btn" type="button" class="voice-circle-btn neutral" aria-label="Cancel voice input" title="Cancel">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-                <line x1="6" y1="6" x2="18" y2="18"></line>
-                <line x1="18" y1="6" x2="6" y2="18"></line>
-              </svg>
-            </button>
-
-            <div class="voice-center">
-              <div id="voice-status" class="voice-status"></div>
-              <div id="voice-waveform" class="voice-waveform" aria-hidden="true">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-              </div>
-              <input
-                id="voice-transcript-input"
-                type="text"
-                class="voice-transcript-input hidden"
-                placeholder="Live transcription will appear here (editable)..."
-                aria-label="Live speech transcription"
-              />
-            </div>
-
-            <button id="voice-stop-btn" type="button" class="voice-circle-btn neutral" aria-label="Stop recording" title="Stop recording">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
-                <rect x="6" y="6" width="12" height="12" rx="2"></rect>
-              </svg>
-            </button>
-
-            <button id="voice-send-btn" type="button" class="voice-circle-btn primary-blue" aria-label="Send voice message" title="Send">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="19" x2="12" y2="5"></line>
-                <polyline points="5 12 12 5 19 12"></polyline>
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <form id="chat-form" class="chat-form">
-          <input
-            id="chat-input"
-            type="text"
-            placeholder="Ask Genie (e.g. Find vegetarian restaurants in Bengaluru under ₹300)"
-            autocomplete="off"
-            disabled
-          />
-          <button id="voice-mic-btn" type="button" class="voice-icon-btn" aria-label="Start voice input" title="Voice input" disabled>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <article class="feature-card card">
+          <div class="feature-icon yellow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="2" width="6" height="11" rx="3"></rect>
               <path d="M5 10v2a7 7 0 0 0 14 0v-2"></path>
               <line x1="12" y1="19" x2="12" y2="22"></line>
             </svg>
-          </button>
-          <button id="voice-mode-btn" type="button" class="voice-circle-btn primary-blue" aria-label="Open voice assistant" title="Voice assistant" disabled>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <line x1="6" y1="10" x2="6" y2="14"></line>
-              <line x1="10" y1="7" x2="10" y2="17"></line>
-              <line x1="14" y1="5" x2="14" y2="19"></line>
-              <line x1="18" y1="9" x2="18" y2="15"></line>
-            </svg>
-          </button>
-          <button id="send-btn" type="submit" disabled>Send</button>
-        </form>
+          </div>
+          <h3>Hands-Free Voice Assistant</h3>
+          <p>Speak your order with live editable transcription and clear spoken Genie responses right in your browser.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 2. Login / Signup View -->
+    <section id="auth-view" class="auth-view hidden">
+      <div class="card auth-card">
+        <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button id="auth-tab-login" type="button" class="auth-tab active" role="tab" aria-selected="true">Log In</button>
+          <button id="auth-tab-signup" type="button" class="auth-tab" role="tab" aria-selected="false">Sign Up</button>
+        </div>
+
+        <h2 id="auth-heading">Welcome Back to Twiggy Genie</h2>
+        <p id="auth-subheading" class="auth-subtext">Sign in to access your saved preferences, cart, and Genie assistant.</p>
+
+        <div class="auth-form-stack">
+          <div class="field-group">
+            <label for="email-input">Email</label>
+            <input id="email-input" type="email" placeholder="Email (e.g. student@example.com)" autocomplete="email" />
+          </div>
+
+          <div class="field-group">
+            <label for="password-input">Password</label>
+            <div class="password-field">
+              <input id="password-input" type="password" placeholder="Password (min 6 chars)" autocomplete="current-password" />
+              <button
+                id="password-toggle-btn"
+                type="button"
+                class="password-toggle-btn"
+                aria-label="Show password"
+                aria-pressed="false"
+                title="Show password"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="auth-submit-row">
+            <button id="login-btn" type="button" class="btn-primary full-width">Log In</button>
+            <button id="signup-btn" type="button" class="btn-primary full-width hidden">Create Account</button>
+          </div>
+        </div>
+
+        <div id="auth-error" class="error-banner hidden"></div>
+
+        <div class="auth-switch-footer">
+          <span id="auth-switch-prompt">New to Twiggy Genie?</span>
+          <button id="auth-switch-link" type="button" class="link-btn">Create an account</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Main Genie Dashboard View -->
+    <div id="dashboard-view" class="dashboard-view hidden">
+      <!-- Profile & Preferences Bar -->
+      <section id="auth-panel" class="card profile-panel">
+        <div class="panel-header">
+          <h2>Your Food Preferences</h2>
+          <span class="pill-note">Applied automatically to every search &amp; cart action</span>
+        </div>
+
+        <div class="profile-grid">
+          <div class="field-group">
+            <label for="diet-select">Diet</label>
+            <select id="diet-select" aria-label="Diet preference">
+              <option value="veg">Vegetarian (veg)</option>
+              <option value="jain">Jain (jain)</option>
+              <option value="eggetarian">Eggetarian (eggetarian)</option>
+              <option value="nonveg">Non-Vegetarian (nonveg)</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="city-input">City</label>
+            <div id="city-combobox" class="combobox">
+              <div class="combobox-input-row">
+                <input
+                  id="city-input"
+                  type="text"
+                  placeholder="Select or type city"
+                  value="Bengaluru"
+                  autocomplete="off"
+                  aria-label="City"
+                />
+                <button
+                  id="city-toggle-btn"
+                  type="button"
+                  class="combobox-toggle"
+                  aria-label="Show cities"
+                  tabindex="-1"
+                >▾</button>
+              </div>
+              <div id="city-dropdown" class="dropdown-list hidden" role="listbox"></div>
+            </div>
+          </div>
+
+          <div class="field-group allergen-group">
+            <label for="allergen-input">Allergens to Avoid</label>
+            <div id="allergen-picker" class="multi-select">
+              <div id="allergen-chips" class="chip-list"></div>
+              <div class="allergen-input-row">
+                <input
+                  id="allergen-input"
+                  type="text"
+                  placeholder="Search or add allergen..."
+                  autocomplete="off"
+                  aria-label="Allergens"
+                />
+                <button id="add-allergen-btn" type="button" class="btn-outline small">Add</button>
+              </div>
+              <div id="allergen-dropdown" class="dropdown-list hidden" role="listbox"></div>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="budget-input">Default Budget (₹)</label>
+            <input id="budget-input" type="number" min="0" placeholder="Budget (₹)" />
+          </div>
+
+          <div class="field-group save-profile-group">
+            <button id="save-profile-btn" type="button" class="btn-primary" disabled>Save Profile</button>
+          </div>
+        </div>
       </section>
 
-      <!-- Side Column: Trace, Cart, Order Preview -->
-      <aside class="side-column">
-        <section class="card">
-          <div class="panel-header">
-            <h2>Cart</h2>
-            <button id="refresh-cart-btn" type="button" class="secondary small" disabled>Refresh</button>
+      <!-- Main Workspace Grid -->
+      <div class="workspace">
+        <!-- Left Column: Chat with Genie -->
+        <div class="main-column">
+          <section class="card chat-panel">
+            <div class="panel-header">
+              <h2>Chat with Genie</h2>
+              <div class="chat-header-actions">
+                <button id="voice-mute-btn" type="button" class="btn-outline small" title="Mute or unmute voice responses" disabled>🔊 Voice On</button>
+                <button id="voice-replay-btn" type="button" class="btn-outline small" title="Replay last Genie response" disabled>↻ Replay</button>
+                <button id="voice-stop-speak-btn" type="button" class="btn-soft-orange small hidden" title="Stop speaking">■ Stop</button>
+                <button id="new-chat-btn" type="button" class="btn-outline small">New Chat</button>
+              </div>
+            </div>
+
+            <div id="chat-messages" class="chat-messages">
+              <div class="message assistant">
+                <div class="msg-role">Genie</div>
+                <div class="msg-body">Sign in to find restaurants, inspect menus, and build your order safely.</div>
+              </div>
+            </div>
+
+            <div id="loading-indicator" class="loading hidden">Genie is thinking...</div>
+            <div id="chat-error" class="error-banner hidden"></div>
+
+            <!-- Active Voice Listening & Live Transcription Bar -->
+            <div id="voice-bar" class="voice-bar hidden" role="region" aria-label="Voice assistant">
+              <div id="voice-tooltip" class="voice-tooltip">
+                <button id="voice-transcript-toggle" type="button" class="voice-tooltip-btn">
+                  Click to see live transcription
+                </button>
+              </div>
+              <div class="voice-pill">
+                <button id="voice-cancel-btn" type="button" class="voice-circle-btn neutral" aria-label="Cancel voice input" title="Cancel">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                  </svg>
+                </button>
+
+                <div class="voice-center">
+                  <div id="voice-status" class="voice-status"></div>
+                  <div id="voice-waveform" class="voice-waveform" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                  <input
+                    id="voice-transcript-input"
+                    type="text"
+                    class="voice-transcript-input hidden"
+                    placeholder="Live transcription will appear here (editable)..."
+                    aria-label="Live speech transcription"
+                  />
+                </div>
+
+                <button id="voice-stop-btn" type="button" class="voice-circle-btn neutral" aria-label="Stop recording" title="Stop recording">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                    <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+                  </svg>
+                </button>
+
+                <button id="voice-send-btn" type="button" class="voice-circle-btn primary-blue" aria-label="Send voice message" title="Send">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="19" x2="12" y2="5"></line>
+                    <polyline points="5 12 12 5 19 12"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <form id="chat-form" class="chat-form">
+              <input
+                id="chat-input"
+                type="text"
+                placeholder="Ask Genie (e.g. Find vegetarian restaurants in Bengaluru under ₹300)"
+                autocomplete="off"
+                disabled
+              />
+              <button id="voice-mic-btn" type="button" class="voice-icon-btn" aria-label="Start voice input" title="Voice input" disabled>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+                  <path d="M5 10v2a7 7 0 0 0 14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="22"></line>
+                </svg>
+              </button>
+              <button id="voice-mode-btn" type="button" class="voice-circle-btn primary-blue" aria-label="Open voice assistant" title="Voice assistant" disabled>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <line x1="6" y1="10" x2="6" y2="14"></line>
+                  <line x1="10" y1="7" x2="10" y2="17"></line>
+                  <line x1="14" y1="5" x2="14" y2="19"></line>
+                  <line x1="18" y1="9" x2="18" y2="15"></line>
+                </svg>
+              </button>
+              <button id="send-btn" type="submit" class="btn-primary" disabled>Send</button>
+            </form>
+          </section>
+        </div>
+
+        <!-- Right Sidebar: 3-Tab Panel (Live Tool-Call Trace, Cart, Order History) -->
+        <aside class="side-column">
+          <div class="sidebar-tabs" role="tablist" aria-label="Sidebar panels">
+            <button id="tab-btn-trace" type="button" class="sidebar-tab active" role="tab" aria-selected="true" data-tab="trace">Live Tool-Call Trace</button>
+            <button id="tab-btn-cart" type="button" class="sidebar-tab" role="tab" aria-selected="false" data-tab="cart">Cart</button>
+            <button id="tab-btn-history" type="button" class="sidebar-tab" role="tab" aria-selected="false" data-tab="history">Order History</button>
           </div>
-          <div id="order-status-banner" class="order-success-banner hidden"></div>
-          <div id="cart-content" class="cart-content empty-state">Your cart is empty.</div>
-        </section>
 
-        <section id="preview-card" class="card hidden">
-          <h2>Order Preview</h2>
-          <div id="preview-content"></div>
-          <button id="confirm-order-btn" type="button" class="confirm-btn">
-            Confirm &amp; Place Order
-          </button>
-        </section>
+          <div id="tab-panel-trace" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-trace">
+            <section class="card">
+              <h2>Live Tool-Call Trace</h2>
+              <div id="tool-trace" class="tool-trace empty-state">No tool calls yet.</div>
+            </section>
+          </div>
 
-        <section class="card">
-          <h2>Tool-Call Trace</h2>
-          <div id="tool-trace" class="tool-trace empty-state">No tool calls yet.</div>
-        </section>
-      </aside>
+          <div id="tab-panel-cart" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-cart">
+            <section class="card">
+              <div class="panel-header">
+                <h2>Cart Details</h2>
+                <div class="cart-header-actions">
+                  <button id="refresh-cart-btn" type="button" class="btn-outline small" disabled>Refresh</button>
+                  <button id="clear-cart-btn" type="button" class="btn-outline small" disabled>Clear Cart</button>
+                </div>
+              </div>
+              <div id="order-status-banner" class="order-success-banner hidden"></div>
+              <div id="cart-clear-msg" class="cart-clear-msg hidden"></div>
+              <div id="cart-content" class="cart-content empty-state">Your cart is empty.</div>
+            </section>
+
+            <section id="preview-card" class="card preview-card hidden">
+              <h2>Order Preview</h2>
+              <div id="preview-content" class="preview-content"></div>
+              <button id="confirm-order-btn" type="button" class="confirm-btn btn-primary">
+                Confirm &amp; Place Order
+              </button>
+            </section>
+          </div>
+
+          <div id="tab-panel-history" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-history">
+            <section id="order-history-card" class="card">
+              <div class="panel-header">
+                <h2>Order History</h2>
+                <div class="order-history-actions">
+                  <button id="refresh-orders-btn" type="button" class="btn-outline small" disabled>Refresh</button>
+                  <button id="clear-history-btn" type="button" class="btn-outline small" disabled>Clear History</button>
+                </div>
+              </div>
+              <div id="order-history-stats" class="order-history-stats">
+                <span class="stat-pill placed">Placed: <strong id="total-placed-count">0</strong></span>
+                <span class="stat-pill cancelled">Cancelled: <strong id="total-cancelled-count">0</strong></span>
+              </div>
+              <div id="order-history-content" class="order-history-content empty-state">No orders yet.</div>
+            </section>
+          </div>
+        </aside>
+      </div>
     </div>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
