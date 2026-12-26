@@ -40,11 +40,12 @@ The objective of Twiggy Genie is to build a cohesive three-part system—a **Twi
 
 ## 4. Architecture & Components
 
-Twiggy Genie connects three core components (see [ARCHITECTURE.md](ARCHITECTURE.md) for architecture diagrams):
+Twiggy Genie connects three core components backed by a shared database layer. For detailed system architecture, database design, authentication flow, order lifecycle, Genie–MCP interaction, and deployment architecture, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 1. **Twiggy Commerce API (`app/routes/`, `app/services/commerce.py`)**: FastAPI REST endpoints (`/api/auth/*`, `/api/profile`, `/api/eval/token`, `/api/restaurants`, `/api/restaurants/{id}/menu`, `/api/cart`, `/api/cart/items`, `/api/orders/preview`, `/api/orders/confirm-high-value`, `/api/orders`, `/api/orders/history`) and backend guardrails.
 2. **Twiggy MCP Server (`app/mcp_server.py`)**: Authenticated Streamable HTTP MCP server at `/mcp` exposing the 8 commerce tools to Genie and external MCP clients.
 3. **Genie Web Assistant (`app/services/genie.py`, `app/static/`)**: Conversational AI agent powered by Gemini function calling that executes MCP tools, streams live tool-call traces (`/api/genie/chat/stream`), and updates the web UI.
+4. **Database Layer (`app/models.py`, `app/database.py`)**: SQLAlchemy 2.x ORM managing 14 tables across SQLite for local development and Neon PostgreSQL in production.
 
 ---
 
@@ -175,6 +176,18 @@ Latest full live evaluation against `https://twiggy-genie-82e5.onrender.com` (se
 - **Average Response Latency**: **13,490.41 ms**
 - **Token Usage**: 493,993 input tokens / 7,662 output tokens
 - **Estimated Cost**: Unavailable for the configured model pricing (`gemini-3.5-flash-lite`)
+
+---
+
+## Key Engineering Challenges & Solutions
+
+- **High-Value Order Confirmation Security**: Orders above ₹2,000 initially risked bypassing the extra confirmation through direct REST or MCP `place_order` calls. We enforced the second confirmation directly in the commerce backend using single-use tokens bound to user ownership, the original confirmation, cart fingerprint validation, and expiry checks with atomic consumption.
+- **Allergen Metadata and Synonym Handling**: Variations in allergen names (such as `wheat`/`gluten`, `milk`/`dairy`, and `groundnut`/`peanut`) alongside missing (`null`) allergen metadata risked unsafe recommendations. We added canonical synonym normalization in the guardrails, treated unknown allergen metadata as unverified rather than safe, and enforced saved profile allergen filters across both REST and MCP endpoints.
+- **Prompt-Injection Protection**: Malicious instructions embedded inside restaurant or dish descriptions could attempt to override assistant behaviour. We implemented untrusted text sanitization (`sanitize_untrusted_text()`) while keeping dietary, allergen, and budget rules enforced in backend code rather than relying on prompts alone.
+- **Order History Clearing**: Clearing order history needed to remove completed and cancelled orders from the user's view without deleting underlying database records or altering active orders and lifetime counts. We introduced a per-user `hidden_order_history` table so active orders and lifetime statistics remain intact.
+- **Menu Rendering and Restaurant Matching**: Substring restaurant-name matching and later empty `get_menu` responses could misattribute or overwrite dish cards in chat. We replaced substring checks with word-boundary matching and preserved valid menu state per restaurant.
+- **Evaluation and Gemini Reliability**: The initial live evaluation hit one transient TLS error (`39/40`). After an independent retry of that intent, fixes to `max_total` and `eggetarian` evaluation checks, and transient Gemini retry handling, a fresh full live rerun achieved `40/40 (100%)` with `0` constraint violations.
+- **Local and Production Database Compatibility**: SQLAlchemy 2.x models and environment-driven `DATABASE_URL` configuration allow the same schema to run smoothly on local SQLite and production Neon PostgreSQL (`psycopg[binary]`).
 
 ---
 
