@@ -87,6 +87,47 @@ def _sanitize_allergen_claims(text: str, menu: Optional[dict] = None) -> str:
     return cleaned
 
 
+def _contains_exact_term(text_lower: str, term: str) -> bool:
+    """Return True if term appears in text_lower as a standalone token/phrase (not a prefix like '1' in '10')."""
+    cleaned = term.strip().lower()
+    if not cleaned:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", text_lower))
+
+
+def _resolve_final_menu(
+    latest_menu: Optional[dict],
+    queried_menu_restaurants: list[dict],
+    final_reply: str,
+) -> Optional[dict]:
+    """Keep the latest non-empty menu unless the final reply is exclusively about another queried restaurant."""
+    if not latest_menu or not isinstance(latest_menu.get("dishes"), list) or not latest_menu["dishes"]:
+        return None
+    if len(queried_menu_restaurants) <= 1 or not final_reply:
+        return latest_menu
+
+    reply_lower = final_reply.lower()
+    menu_rest = latest_menu.get("restaurant") or {}
+    menu_id = str(menu_rest.get("id") or "").strip().lower()
+    menu_name = str(menu_rest.get("name") or "").strip().lower()
+
+    mentions_menu_rest = _contains_exact_term(reply_lower, menu_name) or _contains_exact_term(
+        reply_lower, menu_id
+    )
+    if mentions_menu_rest:
+        return latest_menu
+
+    for other in queried_menu_restaurants:
+        other_id = str(other.get("id") or "").strip().lower()
+        other_name = str(other.get("name") or "").strip().lower()
+        if other_id == menu_id and other_name == menu_name:
+            continue
+        if _contains_exact_term(reply_lower, other_name) or _contains_exact_term(reply_lower, other_id):
+            return None
+
+    return latest_menu
+
+
 def _sanitize_customer_reply(text: str) -> str:
     """Strip any internal Python warnings, tracebacks, or filesystem paths from assistant text."""
     if not text:
@@ -859,6 +900,7 @@ async def run_genie_turn(
     latest_preview: Optional[dict] = None
     latest_restaurants: Optional[list[dict]] = None
     latest_menu: Optional[dict] = None
+    queried_menu_restaurants: list[dict] = []
     user_is_confirming = is_explicit_confirmation(user_message)
 
     # Handle explicit confirmation directly & safely in backend state machine
@@ -1036,7 +1078,22 @@ async def run_genie_turn(
                             if fc.name == "search_restaurants" and isinstance(tool_output.get("restaurants"), list):
                                 latest_restaurants = tool_output["restaurants"]
                             if fc.name == "get_menu" and isinstance(tool_output.get("dishes"), list):
-                                latest_menu = tool_output
+                                rest_info = tool_output.get("restaurant")
+                                rest_id = (
+                                    str(rest_info.get("id") or "").strip()
+                                    if isinstance(rest_info, dict)
+                                    else ""
+                                )
+                                if isinstance(rest_info, dict):
+                                    queried_menu_restaurants.append(rest_info)
+                                if tool_output["dishes"]:
+                                    latest_menu = tool_output
+                                elif latest_menu is not None:
+                                    current_menu_id = str(
+                                        (latest_menu.get("restaurant") or {}).get("id") or ""
+                                    ).strip()
+                                    if rest_id and current_menu_id == rest_id:
+                                        latest_menu = None
 
                             response_parts.append(
                                 genai_types.Part.from_function_response(
@@ -1115,6 +1172,7 @@ async def run_genie_turn(
             "Unable to connect to the Twiggy MCP server. Please ensure the server is running.",
         ) from exc
 
+    latest_menu = _resolve_final_menu(latest_menu, queried_menu_restaurants, final_reply)
     final_reply = _sanitize_allergen_claims(final_reply, latest_menu)
     final_reply = _sanitize_customer_reply(final_reply)
     _save_turn(db, conv_session, user_message, final_reply, tool_trace)

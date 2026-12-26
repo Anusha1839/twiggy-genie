@@ -3417,3 +3417,166 @@ def test_genie_system_instruction_and_remaining_allergens_disclosure(live_mcp_se
             next(db_gen)
         except StopIteration:
             pass
+
+
+def test_latest_menu_preserves_non_empty_and_prevents_wrong_restaurant(live_mcp_server, monkeypatch):
+    """Verify empty get_menu does not overwrite a valid menu, wrong-restaurant menus are suppressed, and later non-empty wins."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    from app.database import get_db
+    from app.main import app
+    from app.models import Restaurant, User
+    import jwt as pyjwt
+
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        user_id = int(pyjwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["sub"])
+        user = db.query(User).filter(User.id == user_id).first()
+        r001 = db.query(Restaurant).filter(Restaurant.id == "R001").first()
+        r002 = db.query(Restaurant).filter(Restaurant.id == "R002").first()
+        assert r001 is not None and r002 is not None
+
+        # 1. Empty get_menu (max_price=1 -> dishes=[]) does not overwrite R001's non-empty menu when R001 is presented
+        c1 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001", "veg_only": True}),
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R002", "max_price": 1}),
+                    ]
+                ),
+                _FakeResponse(text=f"Here are vegetarian dishes from {r001.name} ({r001.id})."),
+            ]
+        )
+        res1 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Show me veg dishes",
+            None,
+            c1,
+        )
+        assert res1["menu"] is not None
+        assert res1["menu"]["restaurant"]["id"] == "R001"
+        assert len(res1["menu"]["dishes"]) > 0
+
+        # 2. Wrong-restaurant guard: if Genie's reply is exclusively about R002 (empty), R001's menu is NOT shown
+        c2 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001", "veg_only": True}),
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R002", "max_price": 1}),
+                    ]
+                ),
+                _FakeResponse(text=f"{r002.name} has no dishes under ₹1."),
+            ]
+        )
+        res2 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Check R002 under 1 rupee",
+            None,
+            c2,
+        )
+        assert res2["menu"] is None
+
+        # 3. Later non-empty get_menu replaces earlier non-empty get_menu
+        c3 = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001", "veg_only": True}),
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R002", "veg_only": True}),
+                    ]
+                ),
+                _FakeResponse(text=f"Here is the menu for {r002.name}."),
+            ]
+        )
+        res3 = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Show me R002 menu",
+            None,
+            c3,
+        )
+        assert res3["menu"] is not None
+        assert res3["menu"]["restaurant"]["id"] == "R002"
+        assert len(res3["menu"]["dishes"]) > 0
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+
+def test_resolve_final_menu_exact_word_boundary_and_same_restaurant_empty_filter(
+    live_mcp_server, monkeypatch
+):
+    """Verify word-boundary matching ('Restaurant 1' != 'Restaurant 10') and same-restaurant empty filter clearing."""
+    from app.services.genie import _resolve_final_menu
+
+    # 1. Word-boundary matching: 'Restaurant 1' must NOT match 'Restaurant 10'
+    menu_1 = {"restaurant": {"id": "R001", "name": "Restaurant 1"}, "dishes": [{"id": "D1"}]}
+    queried = [{"id": "R001", "name": "Restaurant 1"}, {"id": "R010", "name": "Restaurant 10"}]
+    assert _resolve_final_menu(menu_1, queried, "Restaurant 10 has no matching dishes.") is None
+    assert _resolve_final_menu(menu_1, queried, "Here are dishes from Restaurant 1.") is menu_1
+
+    # 2. Repeated get_menu on the SAME restaurant with a stricter filter returning dishes=[] clears stale menu
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    from app.database import get_db
+    from app.main import app
+    from app.models import Restaurant, User
+    import jwt as pyjwt
+
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500},
+    )
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        user_id = int(pyjwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["sub"])
+        user = db.query(User).filter(User.id == user_id).first()
+        r001 = db.query(Restaurant).filter(Restaurant.id == "R001").first()
+        assert r001 is not None
+
+        client = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001", "veg_only": True}),
+                        _FakeFunctionCall("get_menu", {"restaurant_id": "R001", "veg_only": True, "max_price": 1}),
+                    ]
+                ),
+                _FakeResponse(text=f"{r001.name} has no vegetarian dishes under ₹1."),
+            ]
+        )
+        res = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Show veg dishes at R001 under 1 rupee",
+            None,
+            client,
+        )
+        assert res["menu"] is None
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
