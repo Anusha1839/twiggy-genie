@@ -3355,11 +3355,13 @@ def test_genie_system_instruction_and_remaining_allergens_disclosure(live_mcp_se
         # System instruction explicitly distinguishes empty [] from remaining allergens (dairy/tree_nut) & missing metadata
         sys_prompt = _build_system_instruction(db, user)
         assert "empty list []" in sys_prompt
+        assert "No allergens listed for this dish." in sys_prompt
+        assert "Allergen information unavailable for this dish." in sys_prompt
         assert "dairy" in sys_prompt
         assert "tree_nut" in sys_prompt
         assert "unverified" in sys_prompt
 
-        # R016 in Hyderabad has Veg Thali (Coastal) with ['dairy'] (not excluded by wheat/peanut)
+        # 1. R016 in Hyderabad has Veg Thali (Coastal) with ['dairy'] (not excluded by wheat/peanut)
         client = _SequenceGeminiClient(
             [
                 _FakeResponse(
@@ -3392,6 +3394,24 @@ def test_genie_system_instruction_and_remaining_allergens_disclosure(live_mcp_se
         assert res["menu"] is not None
         assert any("dairy" in (d.get("allergens") or []) for d in res["menu"]["dishes"])
         assert "dairy" in res["reply"].lower()
+
+        # 2. Overbroad complete-coverage claims are stripped and qualified; unknown allergens are disclosed
+        from app.services.genie import _sanitize_allergen_claims
+
+        overbroad = (
+            "Here are your dishes. Complete allergen lists are provided for every recommended dish "
+            "(none of these contain any other major allergens)."
+        )
+        sanitized_empty = _sanitize_allergen_claims(overbroad, {"dishes": [{"id": "D1", "allergens": []}]})
+        assert "complete allergen lists are provided" not in sanitized_empty.lower()
+        assert "none of these contain any other major allergens" not in sanitized_empty.lower()
+        assert "No allergens listed for this dish" in sanitized_empty
+
+        sanitized_unknown = _sanitize_allergen_claims(
+            "Here is Mystery Dish.",
+            {"dishes": [{"id": "D2", "allergens": None}]},
+        )
+        assert "Allergen information unavailable for this dish" in sanitized_unknown
     finally:
         try:
             next(db_gen)

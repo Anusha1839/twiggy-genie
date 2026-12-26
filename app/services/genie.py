@@ -58,6 +58,35 @@ def _extract_response_text(response: Any) -> str:
     return (getattr(response, "text", None) or "").strip()
 
 
+_OVERBROAD_ALLERGEN_PATTERNS = [
+    re.compile(r"complete\s+allergen\s+lists?\s+(?:are|is)\s+provided[^.\n]*\.?", re.I),
+    re.compile(r"\(?\s*none\s+of\s+these\s+contain\s+any\s+other\s+(?:major\s+)?allergens\s*\)?\.?", re.I),
+    re.compile(r"\b(?:completely|100%|totally|guaranteed)\s+allergen[- ]free\b", re.I),
+]
+
+
+def _sanitize_allergen_claims(text: str, menu: Optional[dict] = None) -> str:
+    """Prevent overbroad allergen-free/complete-coverage claims and flag unknown allergen metadata."""
+    if not text:
+        return ""
+    cleaned = text
+    replaced = False
+    for pat in _OVERBROAD_ALLERGEN_PATTERNS:
+        if pat.search(cleaned):
+            cleaned = pat.sub("", cleaned)
+            replaced = True
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if replaced:
+        note = "No allergens listed for this dish (complete allergen coverage is not guaranteed)."
+        cleaned = f"{cleaned}\n\n{note}".strip() if cleaned else note
+
+    if menu and isinstance(menu.get("dishes"), list):
+        has_unknown = any(d.get("allergens") is None for d in menu["dishes"] if isinstance(d, dict))
+        if has_unknown and "unavailable" not in cleaned.lower() and "unknown" not in cleaned.lower():
+            cleaned = f"{cleaned}\n\nAllergen information unavailable for this dish.".strip()
+    return cleaned
+
+
 def _sanitize_customer_reply(text: str) -> str:
     """Strip any internal Python warnings, tracebacks, or filesystem paths from assistant text."""
     if not text:
@@ -458,9 +487,9 @@ def _build_system_instruction(
         "(veg_only, jain_only, eggetarian_only, exclude_allergens, max_price) and actual dataset fields, never guessing from dish names. "
         "If a vegetarian (veg) or Jain user explicitly requests non-vegetarian or egg food, or an eggetarian user requests meat/fish, "
         "do NOT recommend non-vegetarian dishes; remind them of their saved dietary preference and ask whether they want a vegetarian/Jain alternative or want to explicitly override/update their preference. "
-        "Never claim a dish is allergen-free unless you retrieved it via get_menu and verified its actual 'allergens' field is an empty list []. "
-        "If a dish has remaining non-excluded allergens (e.g., 'dairy' or 'tree_nut'), never call it completely allergen-free or verified safe without qualification — clearly state which allergens are present alongside noting it avoids their excluded allergens. "
-        "If a dish has missing or null allergen metadata, treat it as unverified and never claim it is safe.\n"
+        "Never claim a dish is allergen-free or guaranteed safe for allergies — even when its 'allergens' field is an empty list [], state: 'No allergens listed for this dish.' and never claim complete allergen lists are provided. "
+        "If a dish has remaining non-excluded allergens (e.g., 'dairy' or 'tree_nut'), disclose the actual listed allergens alongside noting it avoids their excluded allergens. "
+        "If a dish has missing or null allergen metadata, treat it as unverified, never claim it is safe, and explicitly state: 'Allergen information unavailable for this dish.'\n"
         "4. Always pass the exact restaurant 'id' returned by search_restaurants as 'restaurant_id' to get_menu, "
         "and the exact dish 'id' returned by get_menu as 'dish_id' to add_to_cart.\n"
         "5. If a user's request is ambiguous (e.g., 'something nice'), ask a brief clarifying question.\n"
@@ -1086,6 +1115,7 @@ async def run_genie_turn(
             "Unable to connect to the Twiggy MCP server. Please ensure the server is running.",
         ) from exc
 
+    final_reply = _sanitize_allergen_claims(final_reply, latest_menu)
     final_reply = _sanitize_customer_reply(final_reply)
     _save_turn(db, conv_session, user_message, final_reply, tool_trace)
 
