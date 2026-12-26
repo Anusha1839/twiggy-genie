@@ -278,6 +278,30 @@ class OrderConfirmation(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class HighValueOrderConfirmation(Base):
+    """Single-use second explicit confirmation token required for orders above ₹2,000."""
+
+    __tablename__ = "high_value_confirmations"
+
+    id = Column(String(64), primary_key=True, index=True)
+    confirmation_id = Column(
+        String(64),
+        ForeignKey("order_confirmations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    cart_fingerprint = Column(String(64), nullable=False)
+    is_used = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class ConversationSession(Base):
     """Chat session owned by a single authenticated user."""
 

@@ -11,6 +11,7 @@ from app.models import User
 from app.schemas import (
     AddToCartRequest,
     AdvanceOrderStatusRequest,
+    HighValueConfirmRequest,
     PlaceOrderRequest,
     PreviewOrderRequest,
     UpdateCartItemRequest,
@@ -164,18 +165,36 @@ def preview_user_order(
         _raise_http(exc)
 
 
+@router.post("/orders/confirm-high-value")
+def confirm_high_value_user_order(
+    payload: HighValueConfirmRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Issue a single-use second confirmation token for an order above ₹2,000."""
+    try:
+        return commerce.confirm_high_value_order(
+            db=db,
+            user=current_user,
+            confirmation_id=payload.confirmation_id,
+        )
+    except commerce.CommerceError as exc:
+        _raise_http(exc)
+
+
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 def place_user_order(
     payload: PlaceOrderRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Place an order using a valid confirmation ID from preview_order."""
+    """Place an order using a valid confirmation ID (and high-value confirmation ID if > ₹2,000)."""
     try:
         return commerce.place_order(
             db=db,
             user=current_user,
             confirmation_id=payload.confirmation_id,
+            high_value_confirmation_id=payload.high_value_confirmation_id,
         )
     except commerce.CommerceError as exc:
         _raise_http(exc)

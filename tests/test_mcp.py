@@ -224,3 +224,70 @@ def test_mcp_full_authenticated_workflow(live_mcp_server):
                     assert cancel_res["status"] == "CANCELLED"
 
     anyio.run(run_flow)
+
+
+def test_mcp_high_value_order_cannot_bypass_second_confirmation(live_mcp_server):
+    """Verify direct MCP place_order cannot bypass second explicit confirmation for orders > ₹2,000."""
+    token = httpx.post(
+        f"{live_mcp_server}/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru"},
+        timeout=15.0,
+    ).json()["token"]
+
+    async def run_flow():
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15.0,
+        ) as http_client:
+            async with streamable_http_client(
+                f"{live_mcp_server}/mcp", http_client=http_client
+            ) as (read_stream, write_stream):
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    assert len(tools.tools) == 8
+
+                    # Add D0001 * 7 = ₹2,401 (> ₹2,000)
+                    await session.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": 7})
+                    prev = _parse_tool_json(await session.call_tool("preview_order", {}))
+                    conf_id = prev["confirmation_id"]
+                    assert prev["requires_high_value_confirmation"] is True
+
+                    # Direct MCP place_order without high_value_confirmation_id MUST fail
+                    bypass = await session.call_tool("place_order", {"confirmation_id": conf_id})
+                    assert bypass.is_error
+                    assert "second explicit confirmation" in bypass.content[0].text.lower()
+
+                    # Obtain single-use high_value_confirmation_id and place order over MCP
+                    hv_resp = httpx.post(
+                        f"{live_mcp_server}/api/orders/confirm-high-value",
+                        json={"confirmation_id": conf_id},
+                        headers={"Authorization": f"Bearer {token}"},
+                        timeout=15.0,
+                    )
+                    assert hv_resp.status_code == 200
+                    hv_id = hv_resp.json()["high_value_confirmation_id"]
+
+                    placed = _parse_tool_json(
+                        await session.call_tool(
+                            "place_order",
+                            {
+                                "confirmation_id": conf_id,
+                                "high_value_confirmation_id": hv_id,
+                            },
+                        )
+                    )
+                    assert placed["status"] == "PLACED"
+                    assert placed["total_amount"] > 2000.0
+
+                    # Replay with same tokens must fail
+                    replay = await session.call_tool(
+                        "place_order",
+                        {
+                            "confirmation_id": conf_id,
+                            "high_value_confirmation_id": hv_id,
+                        },
+                    )
+                    assert replay.is_error
+
+    anyio.run(run_flow)

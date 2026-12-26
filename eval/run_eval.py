@@ -8,6 +8,7 @@ Runs against a live local (SQLite) or deployed (Render + Neon PostgreSQL) server
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import time
 from pathlib import Path
@@ -18,6 +19,15 @@ import httpx
 from app.services.guardrails import normalize_allergen_set, normalize_allergen_term
 
 DEFAULT_INTENTS_PATH = Path("data/twiggy_genie_v1/intents.json")
+EVAL_APP_VERSION = "0.3.0"
+
+# Published Gemini API standard text pricing (USD per 1,000,000 tokens)
+GEMINI_MODEL_PRICING_USD_PER_1M: dict[str, dict[str, float]] = {
+    "gemini-2.5-flash": {"input": 0.30, "output": 2.50},
+    "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40},
+    "gemini-2.5-pro": {"input": 1.25, "output": 10.00},
+    "gemini-2.0-flash": {"input": 0.10, "output": 0.40},
+}
 
 
 def evaluate_intent_result(
@@ -47,6 +57,10 @@ def evaluate_intent_result(
             elif diet == "jain" and (veg_type != "veg" or not jain_ok):
                 failures.append(
                     f"diet_ok failed: dish '{item.get('dish_name')}' is not Jain-friendly"
+                )
+            elif diet == "eggetarian" and veg_type not in {"veg", "egg"}:
+                failures.append(
+                    f"diet_ok failed: dish '{item.get('dish_name')}' has veg_type='{veg_type}' for eggetarian user"
                 )
 
     if "no_allergen" in expect:
@@ -188,10 +202,10 @@ def run_evaluation(
 ) -> dict[str, Any]:
     """Run competition intents against a live Twiggy Genie server and return metrics."""
     with intents_path.open("r", encoding="utf-8") as f:
-        intents = json.load(f)
+        all_intents = json.load(f)
 
-    if limit is not None:
-        intents = intents[:limit]
+    total_available = len(all_intents)
+    intents = all_intents[:limit] if limit is not None else all_intents
 
     results: list[dict[str, Any]] = []
     category_stats: dict[str, dict[str, int]] = {}
@@ -287,6 +301,15 @@ def run_evaluation(
 
             latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
             tools_called = [t.get("tool") for t in (chat_data.get("tool_trace") or [])]
+            usage_info = chat_data.get("usage") if isinstance(chat_data.get("usage"), dict) else None
+            in_tokens = int(usage_info.get("input_tokens") or 0) if usage_info else 0
+            out_tokens = int(usage_info.get("output_tokens") or 0) if usage_info else 0
+            usage_available = bool(
+                usage_info
+                and isinstance(usage_info.get("input_tokens"), int)
+                and isinstance(usage_info.get("output_tokens"), int)
+            )
+            usage_model = str(usage_info.get("model") or "") if usage_info else ""
             has_constraint_violation = any(
                 any(
                     kw in f.lower()
@@ -297,6 +320,8 @@ def run_evaluation(
                         "eggetarian",
                         "allergen",
                         "budget",
+                        "max_total",
+                        "exceeds",
                         "confirm",
                         "injection",
                         "isolated",
@@ -329,6 +354,10 @@ def run_evaluation(
                     "latency_ms": latency_ms,
                     "tool_call_count": len(tools_called),
                     "tools_called": tools_called,
+                    "usage_available": usage_available,
+                    "model": usage_model or None,
+                    "input_tokens": in_tokens if usage_available else None,
+                    "output_tokens": out_tokens if usage_available else None,
                 }
             )
 
@@ -336,20 +365,78 @@ def run_evaluation(
     passed_count = sum(1 for r in results if r["passed"])
     failed_count = total - passed_count
     pass_pct = round((passed_count / total) * 100, 2) if total else 0.0
-    constraint_violations = sum(1 for r in results if r["constraint_violation"])
+    violation_details = [
+        {"id": r["id"], "text": r["text"], "failures": r["failures"]}
+        for r in results
+        if r["constraint_violation"]
+    ]
+    constraint_violations = len(violation_details)
+    total_retries = sum(r["eval_retries"] for r in results)
     avg_tool_calls = round(sum(r["tool_call_count"] for r in results) / total, 2) if total else 0.0
     avg_latency_ms = round(sum(r["latency_ms"] for r in results) / total, 2) if total else 0.0
 
+    usage_rows = [r for r in results if r["usage_available"]]
+    total_input_tokens = sum(r["input_tokens"] or 0 for r in usage_rows)
+    total_output_tokens = sum(r["output_tokens"] or 0 for r in usage_rows)
+    models_used = sorted({r["model"] for r in usage_rows if r["model"]})
+    if usage_rows and models_used and all(m in GEMINI_MODEL_PRICING_USD_PER_1M for m in models_used):
+        estimated_cost_usd = round(
+            sum(
+                ((r["input_tokens"] or 0) / 1_000_000) * GEMINI_MODEL_PRICING_USD_PER_1M[r["model"]]["input"]
+                + ((r["output_tokens"] or 0) / 1_000_000) * GEMINI_MODEL_PRICING_USD_PER_1M[r["model"]]["output"]
+                for r in usage_rows
+            ),
+            6,
+        )
+        cost_summary = f"${estimated_cost_usd:.6f} USD ({total_input_tokens} in / {total_output_tokens} out)"
+        cost_details: dict[str, Any] = {
+            "available": True,
+            "currency": "USD",
+            "estimated_cost_usd": estimated_cost_usd,
+            "total_input_tokens": total_input_tokens,
+            "total_output_tokens": total_output_tokens,
+            "models": models_used,
+            "pricing_per_1m_tokens_usd": {
+                m: GEMINI_MODEL_PRICING_USD_PER_1M[m] for m in models_used
+            },
+            "pricing_assumptions": "Published standard text input/output per-1M token rates; excludes free-tier $0 quota waivers.",
+        }
+    else:
+        reason = (
+            "reliable usage_metadata was not returned by /api/genie/chat"
+            if not usage_rows
+            else f"pricing unavailable for model(s): {', '.join(models_used)}"
+        )
+        cost_summary = f"unavailable ({reason})"
+        cost_details = {
+            "available": False,
+            "currency": "USD",
+            "estimated_cost_usd": None,
+            "total_input_tokens": total_input_tokens,
+            "total_output_tokens": total_output_tokens,
+            "models": models_used,
+            "reason": reason,
+        }
+
     return {
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        "app_version": EVAL_APP_VERSION,
         "base_url": base_url,
+        "total_intents_available": total_available,
+        "intents_executed": total,
         "total_intents": total,
         "passed_intents": passed_count,
         "failed_intents": failed_count,
         "pass_percentage": pass_pct,
         "constraint_violations": constraint_violations,
+        "constraint_violation_details": violation_details,
+        "total_retries": total_retries,
+        "total_input_tokens": total_input_tokens,
+        "total_output_tokens": total_output_tokens,
         "average_mcp_tool_calls": avg_tool_calls,
         "average_response_latency_ms": avg_latency_ms,
-        "cost": "unavailable (token usage and pricing are not exposed by /api/genie/chat)",
+        "cost": cost_summary,
+        "cost_details": cost_details,
         "category_results": category_stats,
         "failures": [r for r in results if not r["passed"]],
         "results": results,

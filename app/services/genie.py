@@ -16,7 +16,13 @@ from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import ConversationMessage, ConversationSession, User, UserProfile
+from app.models import (
+    ConversationMessage,
+    ConversationSession,
+    HighValueOrderConfirmation,
+    User,
+    UserProfile,
+)
 from app.services import commerce
 from app.services.guardrails import (
     GuardrailError,
@@ -56,6 +62,19 @@ def _extract_response_text(response: Any) -> str:
         if text_chunks:
             return "".join(text_chunks).strip()
     return (getattr(response, "text", None) or "").strip()
+
+
+def _accumulate_usage(usage_totals: dict[str, Any], response: Any) -> None:
+    """Accumulate real input/output token counts when Gemini usage_metadata is present."""
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return
+    in_tok = getattr(meta, "prompt_token_count", None)
+    out_tok = getattr(meta, "candidates_token_count", None)
+    if isinstance(in_tok, int) and isinstance(out_tok, int):
+        usage_totals["input_tokens"] += max(0, in_tok)
+        usage_totals["output_tokens"] += max(0, out_tok)
+        usage_totals["has_usage"] = True
 
 
 _OVERBROAD_ALLERGEN_PATTERNS = [
@@ -901,12 +920,35 @@ async def run_genie_turn(
     latest_restaurants: Optional[list[dict]] = None
     latest_menu: Optional[dict] = None
     queried_menu_restaurants: list[dict] = []
+    usage_totals: dict[str, Any] = {"input_tokens": 0, "output_tokens": 0, "has_usage": False}
     user_is_confirming = is_explicit_confirmation(user_message)
 
     # Handle explicit confirmation directly & safely in backend state machine
     if user_is_confirming and conv_session.pending_confirmation_id:
         pending_total = conv_session.pending_total or 0.0
         if requires_high_value_confirmation(pending_total) and conv_session.confirmation_stage == 0:
+            try:
+                commerce.confirm_high_value_order(
+                    db=db,
+                    user=user,
+                    confirmation_id=conv_session.pending_confirmation_id,
+                )
+            except commerce.CommerceError as exc:
+                conv_session.pending_confirmation_id = None
+                conv_session.pending_total = None
+                conv_session.confirmation_stage = 0
+                db.commit()
+                reply = f"Could not confirm order: {exc.detail}"
+                _save_turn(db, conv_session, user_message, reply, tool_trace)
+                return {
+                    "session_id": conv_session.id,
+                    "reply": reply,
+                    "tool_trace": tool_trace,
+                    "cart": commerce.view_cart(db, user),
+                    "order_preview": None,
+                    "requires_confirmation": False,
+                    "requires_high_value_confirmation": False,
+                }
             conv_session.confirmation_stage = 1
             reply = (
                 f"Your order total is ₹{pending_total:.2f}, which exceeds ₹2,000. "
@@ -922,6 +964,22 @@ async def run_genie_turn(
                 "requires_confirmation": True,
                 "requires_high_value_confirmation": True,
             }
+
+        place_args: dict[str, Any] = {"confirmation_id": conv_session.pending_confirmation_id}
+        if requires_high_value_confirmation(pending_total):
+            hv_conf = (
+                db.query(HighValueOrderConfirmation)
+                .filter(
+                    HighValueOrderConfirmation.confirmation_id
+                    == conv_session.pending_confirmation_id,
+                    HighValueOrderConfirmation.user_id == user.id,
+                    HighValueOrderConfirmation.is_used.is_(False),
+                )
+                .order_by(HighValueOrderConfirmation.created_at.desc())
+                .first()
+            )
+            if hv_conf is not None:
+                place_args["high_value_confirmation_id"] = hv_conf.id
 
         # Confirmed (and high-value confirmed if > 2000): call place_order via MCP
         try:
@@ -941,7 +999,7 @@ async def run_genie_turn(
                             user=user,
                             conv_session=conv_session,
                             tool_name="place_order",
-                            tool_args={"confirmation_id": conv_session.pending_confirmation_id},
+                            tool_args=place_args,
                             user_is_confirming=True,
                             tool_trace=tool_trace,
                             on_trace_event=on_trace_event,
@@ -1047,6 +1105,7 @@ async def run_genie_turn(
                             contents=contents,
                             config=config,
                         )
+                        _accumulate_usage(usage_totals, response)
 
                         function_calls = getattr(response, "function_calls", None) or []
                         if not function_calls:
@@ -1133,6 +1192,7 @@ async def run_genie_turn(
                                 contents=summary_contents,
                                 config=summary_config,
                             )
+                            _accumulate_usage(usage_totals, summary_resp)
                             final_reply = _extract_response_text(summary_resp)
                         except Exception:
                             final_reply = ""
@@ -1196,4 +1256,14 @@ async def run_genie_turn(
         "requires_high_value_confirmation": requires_hv,
         "restaurants": latest_restaurants,
         "menu": latest_menu,
+        "usage": (
+            {
+                "model": settings.GEMINI_MODEL,
+                "input_tokens": usage_totals["input_tokens"],
+                "output_tokens": usage_totals["output_tokens"],
+                "total_tokens": usage_totals["input_tokens"] + usage_totals["output_tokens"],
+            }
+            if usage_totals["has_usage"]
+            else None
+        ),
     }

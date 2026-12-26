@@ -170,13 +170,20 @@ def preview_order(
 
 
 @mcp.tool()
-def place_order(ctx: Context, confirmation_id: str) -> dict:
+def place_order(
+    ctx: Context,
+    confirmation_id: str,
+    high_value_confirmation_id: Optional[str] = None,
+) -> dict:
     """Place an order using a valid confirmation_id obtained from preview_order."""
     with get_mcp_db() as db:
         user = _get_tool_user(ctx, db)
         try:
             return commerce.place_order(
-                db=db, user=user, confirmation_id=confirmation_id
+                db=db,
+                user=user,
+                confirmation_id=confirmation_id,
+                high_value_confirmation_id=high_value_confirmation_id,
             )
         except commerce.CommerceError as exc:
             raise ToolError(exc.detail) from exc

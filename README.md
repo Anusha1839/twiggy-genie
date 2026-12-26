@@ -152,12 +152,12 @@ All 8 required tools on `/mcp` are authenticated per user and share the same bac
 3. `add_to_cart` — Add a dish to the user's cart after backend diet, allergen, closed-restaurant, and single-restaurant validation.
 4. `view_cart` — Return the user's current cart items, subtotal, and total.
 5. `preview_order` — Calculate final total and delivery ETA (`prep_minutes` + Haversine travel) and generate a single-use, expiring `confirmation_id` tied to the user and cart fingerprint.
-6. `place_order` — Validate the `confirmation_id` (not expired, unused, same user, matching cart fingerprint), create the `Order` + `OrderItem` snapshot, increment lifetime placed count, and clear the cart atomically.
+6. `place_order` — Validate the `confirmation_id` (and `high_value_confirmation_id` when total > ₹2,000 — not expired, unused, same user, matching cart fingerprint), create the `Order` + `OrderItem` snapshot, increment lifetime placed count, and clear the cart atomically.
 7. `track_order` — Return current status and details for a user-owned order.
 8. `cancel_order` — Cancel an order in `PLACED`, `ACCEPTED`, or `PREPARING` state and increment lifetime cancelled count.
 
 **Order Confirmation Safety Flow**:
-`add_to_cart` → `view_cart` → `preview_order` (returns `confirmation_id`) → explicit user confirmation (plus a second confirmation if total > ₹2,000) → `place_order(confirmation_id)`. Any cart change invalidates pending confirmation IDs.
+`add_to_cart` → `view_cart` → `preview_order` (returns `confirmation_id`) → explicit user confirmation (for orders > ₹2,000, a second confirmation via `POST /api/orders/confirm-high-value` issues a single-use `high_value_confirmation_id` enforced by both REST `POST /api/orders` and MCP `place_order`) → `place_order`. Any cart change invalidates pending confirmation IDs.
 
 ---
 
@@ -170,7 +170,7 @@ node --check app/static/app.js
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-Latest verified local result: **72 passed, 0 failed** (`tests/test_auth.py`, `test_commerce.py`, `test_dataset.py`, `test_deployment_config.py`, `test_eval.py`, `test_eval_runner.py`, `test_genie.py`, `test_mcp.py`, `test_profile.py`), and `node --check app/static/app.js` exited with `0`.
+Latest verified local result: **80 passed, 0 failed** (`tests/test_auth.py`, `test_commerce.py`, `test_dataset.py`, `test_deployment_config.py`, `test_eval.py`, `test_eval_runner.py`, `test_genie.py`, `test_mcp.py`, `test_profile.py`), and `node --check app/static/app.js` exited with `0`.
 
 ### 40-Intent Competition Evaluation
 
@@ -178,7 +178,7 @@ Latest verified local result: **72 passed, 0 failed** (`tests/test_auth.py`, `te
 .\.venv\Scripts\python.exe eval/run_eval.py --base-url https://twiggy-genie-82e5.onrender.com --delay 6.0 --test-confirm-flow
 ```
 
-Reports `pass_percentage`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, and `cost` (reported as `"unavailable (token usage and pricing are not exposed by /api/genie/chat)"`).
+Reports `pass_percentage`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, `total_input_tokens`, `total_output_tokens`, and `cost` (calculated from Gemini `usage_metadata` when returned, or explicitly marked unavailable when missing).
 
 ---
 
@@ -201,4 +201,4 @@ See [RENDER_DEPLOYMENT.md](RENDER_DEPLOYMENT.md) for step-by-step setup. Summary
 ## 11. AI Usage Log
 
 - **Development**: AI assistance (Antigravity) was used to scaffold and refine FastAPI routes, SQLAlchemy models (`UserOrderStats`), MCP tool wrappers, Genie orchestration (`google-genai`), backend guardrails, the responsive HTML/CSS/JS frontend, and `eval/run_eval.py`.
-- **Testing & Debugging**: All generated code was reviewed against the competition dataset (`data/twiggy_genie_v1/`), verified with 72 automated `pytest` tests and `node --check`, and debugged through live local/Render inspection (including `get_menu` schema handling, cart quantity updates, `eggetarian` enforcement, confirmation-ID state machine, stale cart session expiration, voice-bar CSS cascade, and `POST /api/eval/token` contract alignment).
+- **Testing & Debugging**: All generated code was reviewed against the competition dataset (`data/twiggy_genie_v1/`), verified with 80 automated `pytest` tests and `node --check`, and debugged through live local/Render inspection (including `get_menu` schema handling, cart quantity updates, `eggetarian` enforcement, confirmation-ID state machine, stale cart session expiration, voice-bar CSS cascade, and `POST /api/eval/token` contract alignment).

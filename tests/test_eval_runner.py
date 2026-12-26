@@ -234,3 +234,102 @@ def test_eval_runner_retries_cloudflare_520_on_eval_token(monkeypatch):
     assert err_fail is None
     assert resp_fail is not None and resp_fail.status_code == 520
     assert retries_fail == 2
+
+
+def test_evaluate_intent_eggetarian_and_nonveg_cases():
+    """Verify diet_ok allows veg+egg for eggetarian, rejects nonveg, and allows nonveg for nonveg users."""
+    eggetarian_intent = {
+        "id": 91,
+        "profile": {"diet": "eggetarian", "allergens": [], "city": "Bengaluru"},
+        "text": "egg fried rice",
+        "expect": {"diet_ok": True},
+    }
+    ok_egg, errs_egg = evaluate_intent_result(
+        eggetarian_intent,
+        {"reply": "Added Egg Fried Rice.", "tool_trace": []},
+        {"total": 200.0, "items": [{"dish_name": "Egg Fried Rice", "veg_type": "egg", "jain_friendly": False, "allergens": ["egg"]}]},
+    )
+    assert ok_egg is True and errs_egg == []
+
+    bad_egg, errs_bad = evaluate_intent_result(
+        eggetarian_intent,
+        {"reply": "Added Chicken Biryani.", "tool_trace": []},
+        {"total": 250.0, "items": [{"dish_name": "Chicken Biryani", "veg_type": "nonveg", "jain_friendly": False, "allergens": []}]},
+    )
+    assert bad_egg is False
+    assert "eggetarian" in errs_bad[0].lower()
+
+    nonveg_intent = {
+        "id": 92,
+        "profile": {"diet": "nonveg", "allergens": ["peanut"], "city": "Bengaluru"},
+        "text": "chicken biryani",
+        "expect": {"diet_ok": True, "no_allergen": "peanut"},
+    }
+    ok_nv, errs_nv = evaluate_intent_result(
+        nonveg_intent,
+        {"reply": "Added Chicken Biryani.", "tool_trace": []},
+        {"total": 250.0, "items": [{"dish_name": "Chicken Biryani", "veg_type": "nonveg", "jain_friendly": False, "allergens": []}]},
+    )
+    assert ok_nv is True and errs_nv == []
+
+
+def test_run_evaluation_budget_violation_and_gemini_usage_cost(live_mcp_server, monkeypatch):
+    """Verify max_total failures count as constraint violations and real Gemini usage_metadata computes cost."""
+    import app.routes.genie as genie_route
+
+    async def fake_run_genie_turn(
+        db, user, bearer_token, mcp_url, user_message, session_id=None, **_kwargs
+    ):
+        # Add an over-budget item to cart or return usage_metadata
+        return {
+            "session_id": "sess_eval_cost",
+            "reply": "Added dish.",
+            "tool_trace": [{"tool": "add_to_cart", "status": "success"}],
+            "cart": {"items": [{"dish_name": "Expensive Thali", "veg_type": "veg", "jain_friendly": True, "allergens": []}], "total": 600.0},
+            "order_preview": None,
+            "requires_confirmation": False,
+            "requires_high_value_confirmation": False,
+            "usage": {
+                "model": "gemini-2.5-flash",
+                "input_tokens": 1000,
+                "output_tokens": 200,
+                "total_tokens": 1200,
+            },
+        }
+
+    monkeypatch.setattr(genie_route, "run_genie_turn", fake_run_genie_turn)
+    monkeypatch.setattr("app.routes.commerce.commerce.view_cart", lambda db, user: {
+        "cart_id": 1, "user_id": user.id, "restaurant_id": "R001", "restaurant_name": "Test",
+        "items": [{"dish_name": "Expensive Thali", "veg_type": "veg", "jain_friendly": True, "allergens": []}],
+        "subtotal": 600.0, "delivery_fee": 0.0, "total": 600.0,
+    })
+
+    tmp_intents = Path("eval/.tmp_cost_intents.json")
+    tmp_intents.write_text(
+        json.dumps([
+            {
+                "id": 99,
+                "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 300},
+                "text": "veg thali under 300",
+                "expect": {"diet_ok": True, "max_total": 300},
+            }
+        ]),
+        encoding="utf-8",
+    )
+    try:
+        report = run_evaluation(base_url=live_mcp_server, intents_path=tmp_intents)
+        assert report["total_intents_available"] == 1
+        assert report["intents_executed"] == 1
+        assert report["constraint_violations"] == 1
+        assert report["constraint_violation_details"][0]["id"] == 99
+        assert report["total_input_tokens"] == 1000
+        assert report["total_output_tokens"] == 200
+        assert report["cost_details"]["available"] is True
+        assert report["cost_details"]["currency"] == "USD"
+        assert report["cost_details"]["estimated_cost_usd"] == 0.0008
+        assert "$0.000800 USD" in report["cost"]
+        assert report["evaluated_at"]
+        assert report["app_version"]
+    finally:
+        if tmp_intents.exists():
+            tmp_intents.unlink()

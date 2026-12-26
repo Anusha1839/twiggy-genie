@@ -13,6 +13,7 @@ from app.models import (
     Cart,
     CartItem,
     Dish,
+    HighValueOrderConfirmation,
     Order,
     OrderConfirmation,
     OrderItem,
@@ -26,6 +27,7 @@ from app.services.guardrails import (
     check_allergen_compatibility,
     check_diet_compatibility,
     normalize_allergen_set,
+    requires_high_value_confirmation,
 )
 
 ORDER_LIFECYCLE = [
@@ -84,7 +86,7 @@ def _compute_cart_fingerprint(cart: Cart, items: list[CartItem]) -> str:
 
 
 def _invalidate_pending_confirmations(db: Session, cart_id: int) -> None:
-    """Mark any unused confirmations for this cart as invalidated (used)."""
+    """Mark any unused confirmations and high-value confirmations for this cart as invalidated."""
     pending = (
         db.query(OrderConfirmation)
         .filter(
@@ -93,8 +95,20 @@ def _invalidate_pending_confirmations(db: Session, cart_id: int) -> None:
         )
         .all()
     )
+    conf_ids = [conf.id for conf in pending]
     for conf in pending:
         conf.is_used = True
+    if conf_ids:
+        pending_hv = (
+            db.query(HighValueOrderConfirmation)
+            .filter(
+                HighValueOrderConfirmation.confirmation_id.in_(conf_ids),
+                HighValueOrderConfirmation.is_used.is_(False),
+            )
+            .all()
+        )
+        for hv in pending_hv:
+            hv.is_used = True
 
 
 def search_restaurants(
@@ -481,37 +495,14 @@ def preview_order(
         "subtotal": total_amount,
         "delivery_fee": 0.0,
         "total_amount": total_amount,
+        "requires_high_value_confirmation": requires_high_value_confirmation(total_amount),
     }
 
 
-def _serialize_order(order: Order, db: Session) -> dict:
-    restaurant = db.query(Restaurant).filter(Restaurant.id == order.restaurant_id).first()
-    return {
-        "order_id": order.id,
-        "user_id": order.user_id,
-        "restaurant_id": order.restaurant_id,
-        "restaurant_name": restaurant.name if restaurant else order.restaurant_id,
-        "status": order.status,
-        "total_amount": order.total_amount,
-        "delivery_address": order.delivery_address,
-        "estimated_minutes": order.estimated_minutes,
-        "confirmation_id": order.confirmation_id,
-        "created_at": order.created_at.isoformat() if order.created_at else None,
-        "items": [
-            {
-                "dish_id": item.dish_id,
-                "dish_name": item.dish_name,
-                "quantity": item.quantity,
-                "unit_price": item.unit_price,
-                "line_total": round(item.unit_price * item.quantity, 2),
-            }
-            for item in order.items
-        ],
-    }
-
-
-def place_order(db: Session, user: User, confirmation_id: str) -> dict:
-    """Place an order only when given a valid, unused, unexpired confirmation_id."""
+def _validate_confirmation_for_cart(
+    db: Session, user: User, confirmation_id: str
+) -> tuple[OrderConfirmation, Cart, list[CartItem], str]:
+    """Validate confirmation ownership, unused state, expiry, cart fingerprint, and open restaurant."""
     if not confirmation_id or not confirmation_id.strip():
         raise CommerceError(400, "confirmation_id is required to place an order")
 
@@ -545,6 +536,10 @@ def place_order(db: Session, user: User, confirmation_id: str) -> dict:
     current_fingerprint = _compute_cart_fingerprint(cart, cart_items)
     if current_fingerprint != conf.cart_fingerprint:
         conf.is_used = True
+        db.query(HighValueOrderConfirmation).filter(
+            HighValueOrderConfirmation.confirmation_id == conf.id,
+            HighValueOrderConfirmation.is_used.is_(False),
+        ).update({"is_used": True}, synchronize_session="fetch")
         db.commit()
         raise CommerceError(
             400,
@@ -557,6 +552,137 @@ def place_order(db: Session, user: User, confirmation_id: str) -> dict:
         raise CommerceError(
             400, "Restaurant is currently closed and cannot accept orders"
         )
+
+    return conf, cart, cart_items, current_fingerprint
+
+
+def confirm_high_value_order(db: Session, user: User, confirmation_id: str) -> dict:
+    """Issue a single-use second confirmation token for an order above ₹2,000."""
+    conf, _cart, _cart_items, current_fingerprint = _validate_confirmation_for_cart(
+        db=db, user=user, confirmation_id=confirmation_id
+    )
+    if not requires_high_value_confirmation(conf.total_amount):
+        raise CommerceError(
+            400,
+            "High-value confirmation is only required for orders above ₹2,000.",
+        )
+
+    # Invalidate any prior unused high-value token for this confirmation_id
+    db.query(HighValueOrderConfirmation).filter(
+        HighValueOrderConfirmation.confirmation_id == conf.id,
+        HighValueOrderConfirmation.is_used.is_(False),
+    ).update({"is_used": True}, synchronize_session="fetch")
+
+    now = datetime.now(timezone.utc)
+    hv_id = f"hvconf_{uuid.uuid4().hex[:16]}"
+    hv_conf = HighValueOrderConfirmation(
+        id=hv_id,
+        confirmation_id=conf.id,
+        user_id=user.id,
+        cart_fingerprint=current_fingerprint,
+        is_used=False,
+        created_at=now,
+        expires_at=_ensure_utc(conf.expires_at),
+    )
+    db.add(hv_conf)
+    db.commit()
+
+    return {
+        "confirmation_id": conf.id,
+        "high_value_confirmation_id": hv_id,
+        "total_amount": conf.total_amount,
+        "expires_at": _ensure_utc(conf.expires_at).isoformat(),
+        "requires_high_value_confirmation": True,
+    }
+
+
+def _serialize_order(order: Order, db: Session) -> dict:
+    restaurant = db.query(Restaurant).filter(Restaurant.id == order.restaurant_id).first()
+    return {
+        "order_id": order.id,
+        "user_id": order.user_id,
+        "restaurant_id": order.restaurant_id,
+        "restaurant_name": restaurant.name if restaurant else order.restaurant_id,
+        "status": order.status,
+        "total_amount": order.total_amount,
+        "delivery_address": order.delivery_address,
+        "estimated_minutes": order.estimated_minutes,
+        "confirmation_id": order.confirmation_id,
+        "created_at": order.created_at.isoformat() if order.created_at else None,
+        "items": [
+            {
+                "dish_id": item.dish_id,
+                "dish_name": item.dish_name,
+                "quantity": item.quantity,
+                "unit_price": item.unit_price,
+                "line_total": round(item.unit_price * item.quantity, 2),
+            }
+            for item in order.items
+        ],
+    }
+
+
+def place_order(
+    db: Session,
+    user: User,
+    confirmation_id: str,
+    high_value_confirmation_id: Optional[str] = None,
+) -> dict:
+    """Place an order only when given valid, unused, unexpired confirmation token(s)."""
+    conf, cart, cart_items, current_fingerprint = _validate_confirmation_for_cart(
+        db=db, user=user, confirmation_id=confirmation_id
+    )
+    now = datetime.now(timezone.utc)
+
+    if requires_high_value_confirmation(conf.total_amount):
+        if not high_value_confirmation_id or not high_value_confirmation_id.strip():
+            raise CommerceError(
+                400,
+                f"High-value order (₹{conf.total_amount:.2f} > ₹2,000) requires a second "
+                "explicit confirmation (high_value_confirmation_id).",
+            )
+        hv_conf = (
+            db.query(HighValueOrderConfirmation)
+            .filter(HighValueOrderConfirmation.id == high_value_confirmation_id.strip())
+            .first()
+        )
+        if hv_conf is None or hv_conf.confirmation_id != conf.id:
+            raise CommerceError(400, "Invalid high_value_confirmation_id for this order")
+        if hv_conf.user_id != user.id:
+            raise CommerceError(
+                403, "high_value_confirmation_id does not belong to the current user"
+            )
+        if hv_conf.is_used:
+            raise CommerceError(
+                409,
+                "high_value_confirmation_id has already been used or invalidated. "
+                "Please confirm again.",
+            )
+        if _ensure_utc(hv_conf.expires_at) < now:
+            raise CommerceError(
+                400,
+                "high_value_confirmation_id has expired. Please call preview_order again.",
+            )
+        if hv_conf.cart_fingerprint != current_fingerprint:
+            hv_conf.is_used = True
+            conf.is_used = True
+            db.commit()
+            raise CommerceError(
+                400,
+                "Cart has changed since high-value confirmation. Please call preview_order again.",
+            )
+
+        hv_updated = (
+            db.query(HighValueOrderConfirmation)
+            .filter(
+                HighValueOrderConfirmation.id == hv_conf.id,
+                HighValueOrderConfirmation.is_used.is_(False),
+            )
+            .update({"is_used": True}, synchronize_session="fetch")
+        )
+        if hv_updated != 1:
+            db.rollback()
+            raise CommerceError(409, "High-value confirmation has already been used")
 
     # Atomic conditional update prevents duplicate orders on concurrent requests
     updated_rows = (

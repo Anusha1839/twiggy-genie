@@ -158,8 +158,13 @@ class PreviewOrderRequest(BaseModel):
     delivery_address: Optional[str] = Field(default=None, max_length=500)
 
 
+class HighValueConfirmRequest(BaseModel):
+    confirmation_id: str = Field(..., min_length=1, max_length=64)
+
+
 class PlaceOrderRequest(BaseModel):
     confirmation_id: str = Field(..., min_length=1, max_length=64)
+    high_value_confirmation_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class AdvanceOrderStatusRequest(BaseModel):
@@ -184,3 +189,4 @@ class GenieChatResponse(BaseModel):
     requires_high_value_confirmation: bool = False
     restaurants: Optional[list[dict]] = None
     menu: Optional[dict] = None
+    usage: Optional[dict] = None

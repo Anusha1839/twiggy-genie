@@ -515,3 +515,69 @@ def test_allergen_synonyms_unknown_metadata_rest_menu_and_search_filtering(clien
     assert client.post("/api/cart/items", json={"dish_id": "D_UNKNOWN_ALLERGEN", "quantity": 1}, headers=headers).status_code == 400
     assert client.post("/api/cart/items", json={"dish_id": "D_DAIRY_ONLY", "quantity": 1}, headers=headers).status_code == 400
     assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers).status_code == 201
+
+
+def test_high_value_order_requires_second_confirmation_in_backend_rest_and_db(client, db_session):
+    """Verify >₹2,000 orders require a single-use high_value_confirmation_id in backend REST & DB schema."""
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import inspect
+    from app.models import HighValueOrderConfirmation
+
+    _seed_sample_commerce_data(db_session)
+    headers_a = _get_auth_headers(client, "hv_a@example.com")
+    headers_b = _get_auth_headers(client, "hv_b@example.com")
+
+    # Verify table & foreign keys exist in DB schema (SQLite & PostgreSQL-compatible metadata)
+    inspector = inspect(db_session.get_bind())
+    assert "high_value_confirmations" in inspector.get_table_names()
+    fk_targets = {fk["referred_table"] for fk in inspector.get_foreign_keys("high_value_confirmations")}
+    assert {"order_confirmations", "users"}.issubset(fk_targets)
+
+    # 1. Order <= 2000 (D0001 * 5 = 1715.0) succeeds with single confirmation
+    assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 5}, headers=headers_a).status_code == 201
+    prev_ok = client.post("/api/orders/preview", json={}, headers=headers_a)
+    assert prev_ok.status_code == 200
+    assert prev_ok.json()["requires_high_value_confirmation"] is False
+    assert client.post("/api/orders", json={"confirmation_id": prev_ok.json()["confirmation_id"]}, headers=headers_a).status_code == 201
+
+    # 2. High-value order (> 2000: D0001 * 10 = 2200.0)
+    assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 10}, headers=headers_a).status_code == 201
+    prev_hv = client.post("/api/orders/preview", json={}, headers=headers_a)
+    assert prev_hv.status_code == 200
+    conf_id = prev_hv.json()["confirmation_id"]
+    assert prev_hv.json()["requires_high_value_confirmation"] is True
+
+    # Direct REST POST /api/orders without high_value_confirmation_id MUST be rejected (400)
+    bypass = client.post("/api/orders", json={"confirmation_id": conf_id}, headers=headers_a)
+    assert bypass.status_code == 400
+    assert "second explicit confirmation" in bypass.json()["detail"].lower()
+
+    # Issue high_value_confirmation_id via /api/orders/confirm-high-value
+    hv_resp = client.post("/api/orders/confirm-high-value", json={"confirmation_id": conf_id}, headers=headers_a)
+    assert hv_resp.status_code == 200
+    hv_id = hv_resp.json()["high_value_confirmation_id"]
+    assert hv_id.startswith("hvconf_")
+
+    # Cross-user use of User A's tokens by User B is rejected (403)
+    assert client.post("/api/orders", json={"confirmation_id": conf_id, "high_value_confirmation_id": hv_id}, headers=headers_b).status_code == 403
+
+    # Cart change invalidates pending high_value_confirmation_id
+    assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers_a).status_code == 201
+    assert client.post("/api/orders", json={"confirmation_id": conf_id, "high_value_confirmation_id": hv_id}, headers=headers_a).status_code == 409
+
+    # Fresh preview + confirm-high-value -> expired token is rejected
+    prev_hv2 = client.post("/api/orders/preview", json={}, headers=headers_a).json()
+    conf_id2 = prev_hv2["confirmation_id"]
+    hv_id2 = client.post("/api/orders/confirm-high-value", json={"confirmation_id": conf_id2}, headers=headers_a).json()["high_value_confirmation_id"]
+    hv_row = db_session.query(HighValueOrderConfirmation).filter(HighValueOrderConfirmation.id == hv_id2).first()
+    hv_row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db_session.commit()
+    assert client.post("/api/orders", json={"confirmation_id": conf_id2, "high_value_confirmation_id": hv_id2}, headers=headers_a).status_code == 400
+
+    # Valid two-step placement succeeds, and replay is rejected (409)
+    prev_hv3 = client.post("/api/orders/preview", json={}, headers=headers_a).json()
+    conf_id3 = prev_hv3["confirmation_id"]
+    hv_id3 = client.post("/api/orders/confirm-high-value", json={"confirmation_id": conf_id3}, headers=headers_a).json()["high_value_confirmation_id"]
+    placed = client.post("/api/orders", json={"confirmation_id": conf_id3, "high_value_confirmation_id": hv_id3}, headers=headers_a)
+    assert placed.status_code == 201
+    assert client.post("/api/orders", json={"confirmation_id": conf_id3, "high_value_confirmation_id": hv_id3}, headers=headers_a).status_code == 409
