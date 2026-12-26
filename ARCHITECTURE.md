@@ -16,28 +16,7 @@ Twiggy Genie enables users and external AI assistants to discover restaurants, i
 
 ## 2. High-Level System Architecture Diagram
 
-```mermaid
-flowchart LR
-    U["User (Browser / Voice / Text)"] -->|"HTML/CSS/JS + Web Speech API"| FE["Web Frontend (app/static/)"]
-    FE -->|"JWT Bearer Auth (REST + NDJSON Stream)"| API["FastAPI Backend (app/main.py)"]
-    FE <-->|"Live Tool-Call Trace + Cards + Cart + History"| API
-
-    API -->|"/api/auth, /api/profile, /api/eval/token"| AUTH["Auth & Profile Routes"]
-    API -->|"/api/restaurants, /api/cart, /api/orders"| COM["Commerce Services (commerce.py)"]
-    API -->|"/api/genie/chat & /chat/stream"| GENIE["Genie AI Agent (genie.py)"]
-
-    GENIE <-->|"Function Calling (google-genai)"| GEMINI["Google Gemini API"]
-    GENIE -->|"Guardrails & Sanitization"| GUARD["Guardrails (guardrails.py)"]
-    GENIE -->|"Bearer Token + Streamable HTTP"| MCPC["MCP ClientSession"]
-
-    MCPC -->|"POST /mcp (Streamable HTTP)"| MCPS["Authenticated MCP Server (mcp_server.py)"]
-    EXT["External MCP Clients / Eval Runner"] -->|"POST /api/eval/token & /mcp"| MCPS
-
-    MCPS -->|"8 Exact MCP Tools"| COM
-    AUTH --> DB["SQLAlchemy ORM (PostgreSQL / SQLite)"]
-    COM --> DB
-    GENIE --> DB
-```
+![High-Level System Architecture](assets/diagrams/system-architecture.png)
 
 ---
 
@@ -87,6 +66,8 @@ flowchart LR
 
 ## 5. Authentication and Security Flow
 
+![Authentication and Evaluation Token Flow](assets/diagrams/authentication-flow.png)
+
 - **Signup & Login**: `POST /api/auth/signup` and `POST /api/auth/login` hash/verify passwords with `bcrypt` and issue HS256 JWT tokens (`sub = user_id`).
 - **Evaluation Token Endpoint**: `POST /api/eval/token` accepts `{"diet", "allergens", "city", "address", "budget", "default_budget"}`, creates a fresh `is_eval=True` user + `UserProfile` + `Cart`, and returns `HTTP 201` with `{"token": "<jwt>"}`.
 - **MCP Authentication & DNS Rebinding Protection**: `BearerAuthMCPMiddleware` rejects missing/invalid bearer tokens with `HTTP 401` before reaching Starlette/MCP handlers, each tool re-validates the bearer token via `_get_tool_user(ctx, db)`, and `TransportSecuritySettings` enforces `MCP_ALLOWED_HOSTS` and `MCP_ALLOWED_ORIGINS` (never `*`).
@@ -101,157 +82,15 @@ flowchart LR
 
 ## 6. Database Model Diagram
 
-```mermaid
-erDiagram
-    users ||--o| user_profiles : "has"
-    users ||--o| carts : "owns"
-    users ||--o| user_order_stats : "tracks"
-    users ||--o{ orders : "places"
-    users ||--o{ order_confirmations : "requests"
-    users ||--o{ conversation_sessions : "owns"
-
-    restaurants ||--o{ dishes : "serves"
-    restaurants ||--o{ carts : "active_in"
-    restaurants ||--o{ orders : "fulfills"
-    restaurants ||--o{ order_confirmations : "quoted_for"
-
-    carts ||--o{ cart_items : "contains"
-    carts ||--o{ order_confirmations : "locks"
-    dishes ||--o{ cart_items : "referenced_by"
-    dishes ||--o{ order_items : "snapshot_of"
-
-    orders ||--o{ order_items : "includes"
-    conversation_sessions ||--o{ conversation_messages : "stores"
-
-    users {
-        int id PK
-        string email UK
-        string hashed_password
-        string full_name
-        boolean is_active
-        boolean is_eval
-        datetime created_at
-    }
-
-    user_profiles {
-        int id PK
-        int user_id FK
-        string address
-        string city
-        string diet
-        json allergens
-        float default_budget
-        datetime updated_at
-    }
-
-    restaurants {
-        string id PK
-        string name
-        string city
-        string cuisine
-        text description
-        float lat
-        float lng
-        float rating
-        string open_hours
-        boolean is_open
-        int price_band
-    }
-
-    dishes {
-        string id PK
-        string restaurant_id FK
-        string name
-        string veg_type
-        boolean jain_friendly
-        int spice_level
-        json allergens
-        float price
-        int prep_minutes
-        float rating
-    }
-
-    carts {
-        int id PK
-        int user_id FK
-        string restaurant_id FK
-        datetime created_at
-        datetime updated_at
-    }
-
-    cart_items {
-        int id PK
-        int cart_id FK
-        string dish_id FK
-        int quantity
-    }
-
-    orders {
-        int id PK
-        int user_id FK
-        string restaurant_id FK
-        string confirmation_id UK
-        string status
-        float total_amount
-        string delivery_address
-        int estimated_minutes
-        datetime created_at
-        datetime updated_at
-    }
-
-    order_items {
-        int id PK
-        int order_id FK
-        string dish_id FK
-        string dish_name
-        int quantity
-        float unit_price
-    }
-
-    order_confirmations {
-        string id PK
-        int user_id FK
-        int cart_id FK
-        string cart_fingerprint
-        string restaurant_id FK
-        float total_amount
-        int estimated_minutes
-        string delivery_address
-        boolean is_used
-        datetime created_at
-        datetime expires_at
-    }
-
-    user_order_stats {
-        int user_id PK
-        int total_placed
-        int total_cancelled
-        datetime updated_at
-    }
-
-    conversation_sessions {
-        string id PK
-        int user_id FK
-        string pending_confirmation_id
-        float pending_total
-        int confirmation_stage
-        datetime created_at
-        datetime updated_at
-    }
-
-    conversation_messages {
-        int id PK
-        string session_id FK
-        string role
-        text content
-        json tool_trace
-        datetime created_at
-    }
-```
+![Database Entity Relationship Diagram](assets/diagrams/database-er-diagram.png)
 
 ---
 
 ## 7. Important Data Flows
+
+![Genie Conversational Flow and MCP Tool-Calling Sequence](assets/diagrams/genie-mcp-flow.png)
+
+![Order Placement, Confirmation and Order Lifecycle](assets/diagrams/order-lifecycle.png)
 
 - **Restaurant Search & Menu Retrieval**: User sends a chat/voice message → `/api/genie/chat/stream` → `run_genie_turn()` enforces `veg_only` / `jain_only` / `eggetarian_only` and `exclude_allergens` on MCP `search_restaurants` / `get_menu` → sanitized `restaurants` / `menu` data is returned in `done` event → frontend renders interactive restaurant/dish cards without duplicating long numbered lists.
 - **Add-to-Cart Workflow**: Triggered either via Genie (`add_to_cart` MCP tool) or card `+` button (`POST /api/cart/items`) → `commerce.add_to_cart()` validates open restaurant, user diet, user allergens, and single-restaurant cart rule → updates `cart_items` and invalidates pending confirmations → Cart panel updates (or shows **Keep Existing Cart** / **Clear Cart & Add This Dish** on restaurant mismatch).
@@ -296,25 +135,7 @@ All critical guardrails are enforced in backend Python code (`app/services/guard
 
 ## 11. Deployment Architecture
 
-```mermaid
-flowchart TB
-    CLIENT["Users & Competition Evaluators (HTTPS)"] -->|"TLS + Custom/Render Host"| RENDER["Render Free Web Service (512 MB RAM, 1 Uvicorn Worker)"]
-
-    subgraph RENDER_PROC["Single Container Process (PORT)"]
-        FASTAPI["FastAPI App (app.main:app)"]
-        STATIC["Static Web UI (/ & /static)"]
-        MCP_SRV["Authenticated MCP Server (/mcp)"]
-        GENIE_LOOP["Genie Agent (genie.py)"]
-        FASTAPI --> STATIC
-        FASTAPI --> MCP_SRV
-        FASTAPI --> GENIE_LOOP
-        GENIE_LOOP -->|"http://127.0.0.1:$PORT/mcp"| MCP_SRV
-    end
-
-    RENDER --> FASTAPI
-    GENIE_LOOP -->|"HTTPS (GEMINI_API_KEY)"| GEMINI_API["Google Gemini API (gemini-2.5-flash)"]
-    FASTAPI -->|"SQLAlchemy + psycopg (sslmode=require)"| NEON["Neon Free PostgreSQL (lively-heart-97548260)"]
-```
+![Deployment Architecture](assets/diagrams/deployment-architecture.png)
 
 ---
 

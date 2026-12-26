@@ -1,204 +1,200 @@
 # Twiggy Genie — Order Food from Any AI Assistant, over MCP
 
-India AI Open Round 2 submission. Twiggy Genie is a full-stack AI food-ordering platform combining a FastAPI commerce backend, an authenticated Streamable HTTP MCP server (`/mcp`), a Gemini-powered conversational agent (**Genie**) with backend-enforced safety guardrails, and a responsive web + browser-voice interface.
+Twiggy Genie solves the problem of unsafe, unreliable AI food ordering by connecting a structured food-commerce backend, an authenticated Model Context Protocol (MCP) server, and a conversational web assistant (**Genie**). Users can search restaurants, check menus, manage carts, and place orders in natural language through the Genie web interface or from any external MCP-compatible AI client while backend guardrails enforce diet, allergen, budget, and confirmation rules.
 
-- **Public Application**: `https://twiggy-genie-82e5.onrender.com`
-- **Public Repository**: `https://github.com/Anusha1839/twiggy-genie`
-
----
-
-## 1. Key Features
-
-- **Authentication & User Isolation**: JWT + `bcrypt` signup/login (`/api/auth/signup`, `/api/auth/login`, `/api/auth/me`) with per-user profiles, carts, orders, order history, and Genie conversation sessions.
-- **Dietary, Allergen & Budget Guardrails**: Supports `veg`, `jain`, `eggetarian`, and `nonveg` preferences, singular/plural allergen filtering (e.g. `peanut` / `peanuts`), default budget warnings, > ₹2,000 additional confirmation, and prompt-injection sanitization of untrusted restaurant/dish text.
-- **Commerce API & Order Lifecycle**: Restaurant search with cuisine, diet, price, rating, and Haversine + prep-time ETA filters; menus; single-restaurant cart management; order preview/confirmation; and step-by-step lifecycle simulation (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, plus `CANCELLED`).
-- **Authenticated MCP Server (`/mcp`)**: Official Python MCP SDK over Streamable HTTP exposing all 8 required tools with bearer-token authentication and DNS rebinding protection.
-- **Genie Web Agent & UI**: Multi-turn Gemini function calling (`google-genai`), NDJSON streaming (`/api/genie/chat/stream`), live default **Live Tool-Call Trace** sidebar tab, **Cart** & **Order History** tabs (latest 3 orders + lifetime placed/cancelled counts + Clear History), Swiggy/Zomato-style restaurant/dish cards with `+` buttons, restaurant-mismatch confirmation prompt, Markdown rendering, and browser-based Voice Assistant (`SpeechRecognition` + `SpeechSynthesis` with text fallback).
+- **Live Application**: https://twiggy-genie-82e5.onrender.com
+- **Repository**: https://github.com/Anusha1839/twiggy-genie
 
 ---
 
-## 2. Technology Stack
+## 1. Objective
 
-- **Backend**: Python 3.11+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x
-- **AI & MCP**: `google-genai` (`gemini-2.5-flash`), official Python `mcp` SDK (`MCPServer`, Streamable HTTP)
-- **Database**: SQLite (local development with WAL mode) and Neon PostgreSQL (`psycopg[binary]`, production)
-- **Auth & Security**: `PyJWT`, `bcrypt`, `TransportSecuritySettings`
-- **Frontend**: Vanilla HTML5, CSS3, ES6 JavaScript (no external frontend frameworks or image CDNs)
+The objective of Twiggy Genie is to build a cohesive three-part system—a **Twiggy Commerce API**, an **authenticated remote MCP server (`/mcp`)**, and a **Genie web assistant**—so users can order food conversationally with strict backend validation, per-user data isolation, and explicit order confirmation.
+
+---
+
+## 2. Implemented Features & Status
+
+| Area | Status | Implemented Capabilities |
+|---|---|---|
+| **Authentication & Profiles** | Implemented | Email/password signup and login (`bcrypt` + JWT), per-user profile preferences (city, delivery address, diet: `veg` / `jain` / `eggetarian` / `nonveg`, allergens, default budget), and strict per-user data isolation. |
+| **Commerce API & Order Lifecycle** | Implemented | Restaurant search and menu filtering (cuisine, diet, allergens, price, rating, Haversine + prep-time ETA), single-restaurant cart management, order preview, single-use confirmation placement, and order lifecycle tracking/simulation (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, plus `CANCELLED`). |
+| **Safety Guardrails** | Implemented | Backend-enforced diet, allergen (with synonym and plural matching), budget, closed-restaurant, and prompt-injection protections; orders above ₹2,000 require a second explicit confirmation (`high_value_confirmation_id`). |
+| **Authenticated MCP Server** | Implemented | Official Python MCP SDK Streamable HTTP server at `/mcp` with bearer-token authentication, DNS rebinding protection, and all 8 required tools. |
+| **Genie Web Assistant** | Implemented | Multi-turn Gemini function calling (`google-genai`), clarifying questions for ambiguous requests, natural-language cart updates, NDJSON streaming (`/api/genie/chat/stream`), live MCP tool-call trace, interactive restaurant/dish cards, and browser-based voice input/output with text fallback. |
+| **Evaluation Runner** | Implemented | Automated 40-intent evaluation (`eval/run_eval.py`) reporting task success, constraint violations, average MCP tool calls, latency, and token usage. |
+
+---
+
+## 3. Application Interface
+
+- **Home**: Landing page introducing Twiggy Genie with direct links to sign up or log in.
+- **Signup and Login**: Tabbed authentication view with password visibility toggle where new users create an account or existing users sign in.
+- **User Profile and Preferences**: Inline preferences panel to save city, delivery address, dietary preference, allergens, and default budget.
+- **Genie Chat**: Main conversational workspace with streaming replies, voice controls, and live MCP tool-call activity.
+- **Restaurant and Menu Browsing**: Interactive restaurant and dish cards rendered inside Genie chat with prices, diet badges, allergen details, and `+` add-to-cart buttons.
+- **Cart and Order Preview**: Live cart panel with item quantities, subtotal, total, Clear Cart, and an Order Preview card requiring explicit confirmation before placement.
+- **Order History and Tracking**: Sidebar tab displaying the latest 3 visible orders, lifetime placed/cancelled counts, status updates, and Clear History.
+
+---
+
+## 4. Architecture & Components
+
+Twiggy Genie connects three core components (see [ARCHITECTURE.md](ARCHITECTURE.md) for architecture diagrams):
+
+1. **Twiggy Commerce API (`app/routes/`, `app/services/commerce.py`)**: FastAPI REST endpoints (`/api/auth/*`, `/api/profile`, `/api/eval/token`, `/api/restaurants`, `/api/restaurants/{id}/menu`, `/api/cart`, `/api/cart/items`, `/api/orders/preview`, `/api/orders/confirm-high-value`, `/api/orders`, `/api/orders/history`) and backend guardrails.
+2. **Twiggy MCP Server (`app/mcp_server.py`)**: Authenticated Streamable HTTP MCP server at `/mcp` exposing the 8 commerce tools to Genie and external MCP clients.
+3. **Genie Web Assistant (`app/services/genie.py`, `app/static/`)**: Conversational AI agent powered by Gemini function calling that executes MCP tools, streams live tool-call traces (`/api/genie/chat/stream`), and updates the web UI.
+
+---
+
+## 5. Technology Stack
+
+- **Backend**: Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`
+- **Database**: SQLAlchemy 2.x, SQLite (local development), Neon PostgreSQL with `psycopg[binary]` (production)
+- **AI & MCP**: `google-genai`, official Python `mcp` SDK (Streamable HTTP)
+- **Authentication & Security**: `PyJWT`, `bcrypt`, `python-dotenv`, MCP `TransportSecuritySettings`
+- **Frontend**: HTML5, CSS3, Vanilla JavaScript (ES6)
 - **Testing & Evaluation**: `pytest`, `httpx`, `eval/run_eval.py`
 
 ---
 
-## 3. System Requirements & Local Setup
+## 6. MCP Endpoint & Tools
 
-- **Python**: 3.11 or newer (tested on Python 3.13.2)
-- **Node.js** *(optional)*: For `node --check app/static/app.js` syntax verification
-- **Gemini API Key**: From Google AI Studio
+The authenticated Streamable HTTP endpoint is mounted at `/mcp` and requires `Authorization: Bearer <token>`.
 
-### Installation
-
-```powershell
-git clone https://github.com/Anusha1839/twiggy-genie.git
-cd twiggy-genie
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-*(On macOS/Linux, activate with `source .venv/bin/activate`.)*
-
----
-
-## 4. Environment Configuration (`.env.example`)
-
-Copy `.env.example` to `.env` and fill in your local values. Never commit `.env` or expose real secrets.
-
-| Variable | Default / Example | Description |
-|---|---|---|
-| `APP_NAME` | `Twiggy Genie` | Application display name |
-| `ENVIRONMENT` | `development` | Set to `production` on Render (enforces strong `SECRET_KEY`) |
-| `DEBUG` | `false` | FastAPI debug flag |
-| `DATABASE_URL` | `sqlite:///./twiggy_genie.db` | SQLite locally or Neon `postgresql://...?sslmode=require` in production |
-| `SECRET_KEY` | `change-this-to-a-secure-random-secret-key` | JWT signing secret (must be ≥ 32 chars in production) |
-| `JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Bearer token lifetime in minutes |
-| `DATASET_DIR` | `data/twiggy_genie_v1` | Path to `restaurants.json`, `dishes.json`, and `intents.json` |
-| `SEED_ON_STARTUP` | `true` | Idempotently seeds 120 restaurants and 3,000 dishes on startup |
-| `ORDER_CONFIRMATION_EXPIRE_MINUTES` | `10` | Expiry window for `preview_order` confirmation IDs |
-| `HIGH_VALUE_ORDER_THRESHOLD` | `2000.0` | Orders above ₹2,000 require an extra explicit confirmation step |
-| `GEMINI_API_KEY` | `your-gemini-api-key-here` | Server-side Google Gemini API key (never exposed to browser JS) |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used for Genie function calling |
-| `GEMINI_TIMEOUT_SECONDS` | `30.0` | Timeout per Gemini request |
-| `MCP_SERVER_URL` | *(optional)* | Override MCP URL; on Render, Genie uses `http://127.0.0.1:$PORT/mcp` |
-| `MCP_ALLOWED_HOSTS` | `127.0.0.1:*,localhost:*` | Allowed `Host` headers for MCP DNS rebinding protection |
-| `MCP_ALLOWED_ORIGINS` | `http://127.0.0.1:*,http://localhost:*` | Allowed `Origin` headers for MCP Streamable HTTP |
-
----
-
-## 5. Running Locally
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-```
-
-- **Genie Web UI**: `http://127.0.0.1:8000/`
-- **Health Check**: `http://127.0.0.1:8000/health`
-- **REST API Docs**: `http://127.0.0.1:8000/docs`
-- **Authenticated MCP Endpoint**: `http://127.0.0.1:8000/mcp`
-
-### Creating an Account & Logging In
-
-1. Open `http://127.0.0.1:8000/` and click **Get Started** or **Sign Up** (or use `POST /api/auth/signup` and `POST /api/auth/login`).
-2. Enter an email and password (minimum 6 characters; use the eye toggle to show/hide password).
-3. After signing in, configure **Diet** (`veg`, `jain`, `eggetarian`, `nonveg`), **City**, **Allergens**, and **Default Budget (₹)** in **Your Food Preferences** and click **Save Profile**.
-
----
-
-## 6. Evaluation Test Token (`POST /api/eval/token`) & `/mcp` Usage
-
-Evaluators and automated MCP clients can mint a fresh isolated user with the submitted profile per request:
-
-```bash
-curl -X POST https://twiggy-genie-82e5.onrender.com/api/eval/token \
-  -H "Content-Type: application/json" \
-  -d '{"diet":"veg","allergens":[],"city":"Hyderabad","budget":500}'
-```
-
-Expected `201 Created` response:
-
-```json
-{"token":"<jwt-bearer-token>"}
-```
-
-Use the token in the `Authorization` header for `/mcp` and all protected REST endpoints:
-
-```text
-Authorization: Bearer <token>
-```
-
-### Python MCP SDK Connection Example
-
-```python
-import asyncio
-import httpx
-from mcp.client.session import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-
-async def main() -> None:
-    base_url = "https://twiggy-genie-82e5.onrender.com"
-    tok = httpx.post(
-        f"{base_url}/api/eval/token",
-        json={"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 500},
-        timeout=15.0,
-    ).json()["token"]
-
-    async with httpx.AsyncClient(headers={"Authorization": f"Bearer {tok}"}, timeout=20.0) as http_client:
-        async with streamable_http_client(f"{base_url}/mcp", http_client=http_client) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                tools = await session.list_tools()
-                print([t.name for t in tools.tools])
-
-asyncio.run(main())
-```
-
----
-
-## 7. MCP Tools & Order Confirmation Workflow
-
-All 8 required tools on `/mcp` are authenticated per user and share the same backend commerce service:
-
-1. `search_restaurants` — Search open restaurants by cuisine, diet suitability (`veg_only`, `jain_only`, `eggetarian_only`), max price, rating, city, and ETA.
-2. `get_menu` — Retrieve a restaurant's menu with prices, dietary flags, spice levels, and allergens (excluding specified allergens).
-3. `add_to_cart` — Add a dish to the user's cart after backend diet, allergen, closed-restaurant, and single-restaurant validation.
-4. `view_cart` — Return the user's current cart items, subtotal, and total.
-5. `preview_order` — Calculate final total and delivery ETA (`prep_minutes` + Haversine travel) and generate a single-use, expiring `confirmation_id` tied to the user and cart fingerprint.
-6. `place_order` — Validate the `confirmation_id` (and `high_value_confirmation_id` when total > ₹2,000 — not expired, unused, same user, matching cart fingerprint), create the `Order` + `OrderItem` snapshot, increment lifetime placed count, and clear the cart atomically.
+1. `search_restaurants` — Search open restaurants by cuisine, diet suitability, max price, minimum rating, city, and max ETA.
+2. `get_menu` — Retrieve a restaurant's menu filtered by diet, max price, and excluded allergens.
+3. `add_to_cart` — Add a dish to the user's cart after backend diet, allergen, closed-restaurant, and single-restaurant checks.
+4. `view_cart` — Return the authenticated user's current cart items, subtotal, and total.
+5. `preview_order` — Calculate final total and delivery ETA, and issue a single-use, expiring `confirmation_id`.
+6. `place_order` — Validate `confirmation_id` (and `high_value_confirmation_id` when total > ₹2,000), create the order, and clear the cart atomically.
 7. `track_order` — Return current status and details for a user-owned order.
-8. `cancel_order` — Cancel an order in `PLACED`, `ACCEPTED`, or `PREPARING` state and increment lifetime cancelled count.
-
-**Order Confirmation Safety Flow**:
-`add_to_cart` → `view_cart` → `preview_order` (returns `confirmation_id`) → explicit user confirmation (for orders > ₹2,000, a second confirmation via `POST /api/orders/confirm-high-value` issues a single-use `high_value_confirmation_id` enforced by both REST `POST /api/orders` and MCP `place_order`) → `place_order`. Any cart change invalidates pending confirmation IDs.
+8. `cancel_order` — Cancel a user-owned order before it is out for delivery.
 
 ---
 
-## 8. Testing & Evaluation
+## 7. Dataset
 
-### Automated Tests & JS Check
+The bundled dataset in `data/twiggy_genie_v1/` contains:
 
-```powershell
-node --check app/static/app.js
-.\.venv\Scripts\python.exe -m pytest -v
-```
+- **120 restaurants** across 6 Indian cities (`restaurants.json` / `restaurants.csv`)
+- **3,000 dishes** (`dishes.json` / `dishes.csv`)
+- **40 sample user intents** (`intents.json`)
 
-Latest verified local result: **80 passed, 0 failed** (`tests/test_auth.py`, `test_commerce.py`, `test_dataset.py`, `test_deployment_config.py`, `test_eval.py`, `test_eval_runner.py`, `test_genie.py`, `test_mcp.py`, `test_profile.py`), and `node --check app/static/app.js` exited with `0`.
-
-### 40-Intent Competition Evaluation
-
-```powershell
-.\.venv\Scripts\python.exe eval/run_eval.py --base-url https://twiggy-genie-82e5.onrender.com --delay 6.0 --test-confirm-flow
-```
-
-Reports `pass_percentage`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, `total_input_tokens`, `total_output_tokens`, and `cost` (calculated from Gemini `usage_metadata` when returned, or explicitly marked unavailable when missing).
+Original dataset archive: https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip
 
 ---
 
-## 9. Deployment (Render Free + Neon PostgreSQL)
+## 8. Local Setup & Execution
 
-See [RENDER_DEPLOYMENT.md](RENDER_DEPLOYMENT.md) for step-by-step setup. Summary:
-- **Database**: Neon Free PostgreSQL via `DATABASE_URL=postgresql://...?sslmode=require` (`init_db()` creates tables via SQLAlchemy `create_all`).
-- **Web Service**: Render Free Web Service with start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`, Health Check Path `/health`, `ENVIRONMENT=production`, strong `SECRET_KEY`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-2.5-flash`.
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/Anusha1839/twiggy-genie.git
+   cd twiggy-genie
+   ```
+
+2. **Create and activate a virtual environment**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   ```
+   *(On macOS/Linux: `source .venv/bin/activate`)*
+
+3. **Install dependencies**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. **Configure environment variables**
+   Copy `.env.example` to `.env` and fill in the required values:
+
+   | Variable | Example / Default | Purpose |
+   |---|---|---|
+   | `APP_NAME` | `Twiggy Genie` | Application display name |
+   | `ENVIRONMENT` | `development` | Set to `production` in deployment |
+   | `DEBUG` | `false` | FastAPI debug mode |
+   | `DATABASE_URL` | `sqlite:///./twiggy_genie.db` | SQLite locally or PostgreSQL URL in production |
+   | `SECRET_KEY` | `change-this-to-a-secure-random-secret-key` | JWT signing secret (`>= 32` chars in production) |
+   | `JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
+   | `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Token expiration in minutes |
+   | `DATASET_DIR` | `data/twiggy_genie_v1` | Seed dataset directory |
+   | `SEED_ON_STARTUP` | `true` | Seed restaurants and dishes on startup |
+   | `ORDER_CONFIRMATION_EXPIRE_MINUTES` | `10` | Confirmation token lifetime in minutes |
+   | `HIGH_VALUE_ORDER_THRESHOLD` | `2000.0` | Threshold requiring extra confirmation |
+   | `GEMINI_API_KEY` | `your-gemini-api-key-here` | Server-side Google Gemini API key |
+   | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model for Genie |
+   | `GEMINI_TIMEOUT_SECONDS` | `30.0` | Gemini request timeout |
+   | `MCP_SERVER_URL` | *(optional)* | Override MCP URL when needed |
+   | `MCP_ALLOWED_HOSTS` | `127.0.0.1:*,localhost:*` | Allowed hosts for MCP DNS rebinding protection |
+   | `MCP_ALLOWED_ORIGINS` | `http://127.0.0.1:*,http://localhost:*` | Allowed origins for MCP Streamable HTTP |
+
+5. **Run the application**
+   ```bash
+   uvicorn app.main:app --reload
+   ```
+   Open `http://127.0.0.1:8000/` and create an account through **Sign Up** (or use `POST /api/eval/token` with `{"diet":"veg","allergens":[],"city":"Hyderabad","budget":500}` to obtain an isolated `{"token":"..."}` bearer token for `/mcp` testing). For Render + Neon deployment steps, see [RENDER_DEPLOYMENT.md](RENDER_DEPLOYMENT.md).
 
 ---
 
-## 10. Current Status & Limitations
+## 9. Demo Login Credentials
 
-- **Gemini Free-Tier Quotas**: Running all 40 intents rapidly can hit Gemini free-tier RPM/RPD limits (`429`) or transient upstream `502`/`520` responses; use `--delay 6.0` in `eval/run_eval.py`.
-- **Voice Browser Support**: Browser `SpeechRecognition` / `webkitSpeechRecognition` works primarily in Chromium-based browsers over HTTPS or `localhost`; unsupported browsers fall back to the editable text input inside the voice bar.
-- **Cost Metric**: `/api/genie/chat` does not expose raw Gemini token usage, so evaluation `cost` is explicitly reported as unavailable rather than estimated.
+Use the following demo credentials (to be configured via **Sign Up** if not already created in the target environment):
+
+- **Email**: `demo.twiggy@gmail.com`
+- **Password**: `Twiggy@123`
 
 ---
 
-## 11. AI Usage Log
+## 10. How to Use Twiggy Genie
 
-- **Development**: AI assistance (Antigravity) was used to scaffold and refine FastAPI routes, SQLAlchemy models (`UserOrderStats`), MCP tool wrappers, Genie orchestration (`google-genai`), backend guardrails, the responsive HTML/CSS/JS frontend, and `eval/run_eval.py`.
-- **Testing & Debugging**: All generated code was reviewed against the competition dataset (`data/twiggy_genie_v1/`), verified with 80 automated `pytest` tests and `node --check`, and debugged through live local/Render inspection (including `get_menu` schema handling, cart quantity updates, `eggetarian` enforcement, confirmation-ID state machine, stale cart session expiration, voice-bar CSS cascade, and `POST /api/eval/token` contract alignment).
+1. Open the live application (`https://twiggy-genie-82e5.onrender.com`) or your local server (`http://127.0.0.1:8000/`).
+2. Click **Sign Up** (or **Create Account**) to register a new account, or click **Log In** using the demo credentials once configured.
+3. In **Your Food Preferences**, enter your **City**, **Delivery Address**, **Dietary Preference**, **Allergens**, and **Default Budget**.
+4. Click **Save Profile** to store your preferences. *(Saving your profile is not mandatory to access the dashboard, but it is recommended before searching because Genie uses these settings for dietary, allergen, and budget checks.)*
+5. Go to **Chat with Genie** and enter a natural-language request (for example: `"Find me a vegetarian lunch under ₹300 without peanuts."`), then click **Send** (or use the microphone button for voice input).
+6. Genie searches suitable restaurants and displays interactive restaurant cards; click **View Menu** (or ask Genie) to browse dish cards.
+7. Click `+` on dish cards (or ask Genie) to add dishes to your cart, and adjust quantities or remove items via Genie or the **Cart** tab (**Cart Details**).
+8. Ask Genie to preview your order (for example: `"Preview my order"`) to generate the **Order Preview**.
+9. Review the order items, total amount, and estimated delivery time in **Order Preview** (or Genie's summary).
+10. Click **Confirm & Place Order** (or reply with an explicit confirmation in chat) when ready. Orders above ₹2,000 require an additional confirmation (**Confirm High-Value Order (> ₹2,000)**).
+11. Open the **Order History** tab (or ask Genie to track an order) to check recent orders, lifetime placed/cancelled counts, and order status.
+
+---
+
+## 11. Evaluation Results
+
+The evaluation script (`eval/run_eval.py`) runs the 40 sample intents end to end and reports task success, constraint violations, average MCP tool calls, latency, and token usage.
+
+Latest full live evaluation against `https://twiggy-genie-82e5.onrender.com` (see [EVALUATION_REPORT.md](EVALUATION_REPORT.md) and [`eval/eval_report_full_rerun.json`](eval/eval_report_full_rerun.json)):
+
+- **Sample Intents Passed**: **40 / 40**
+- **Task Success Rate**: **100%**
+- **Constraint Violations**: **0**
+- **Average MCP Tool Calls**: **2.95**
+- **Average Response Latency**: **13,490.41 ms**
+- **Token Usage**: 493,993 input tokens / 7,662 output tokens
+- **Estimated Cost**: Unavailable for the configured model pricing (`gemini-3.5-flash-lite`)
+
+---
+
+## 12. Future Enhancements
+
+*(Planned possibilities — not currently implemented)*
+
+- Hindi and Hinglish conversational support
+- Additional Indian regional languages
+- Group food ordering through shared links
+- Preference memory based on previous orders
+- Live order status updates directly within chat
+- More personalized recommendations based on time of day and user preferences
+
+---
+
+## AI Usage Log
+
+AI tools were used during development to support:
+- Technical research, architecture planning, debugging assistance and code review.
+- Documentation preparation, test planning and improvement of implementation quality.
+
+AI-generated suggestions were reviewed, adapted and tested as part of the development process. Final implementation decisions and project verification were performed by the developer.
