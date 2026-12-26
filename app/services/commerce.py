@@ -123,6 +123,12 @@ def search_restaurants(
 
     user_city, _ = _get_user_city_and_address(db, user)
     target_city = city.strip() if city else user_city
+    profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
+    excluded_allergens = (
+        normalize_allergen_set(profile.allergens)
+        if profile is not None and profile.allergens
+        else set()
+    )
 
     query = db.query(Restaurant)
     if not include_closed:
@@ -151,6 +157,13 @@ def search_restaurants(
             matching_dishes = [d for d in matching_dishes if d.jain_friendly]
         if max_price is not None:
             matching_dishes = [d for d in matching_dishes if d.price <= max_price]
+        if excluded_allergens:
+            matching_dishes = [
+                d
+                for d in matching_dishes
+                if d.allergens is not None
+                and not (normalize_allergen_set(d.allergens) & excluded_allergens)
+            ]
 
         if not matching_dishes:
             continue
@@ -223,9 +236,12 @@ def get_menu(
             continue
         if max_price is not None and dish.price > max_price:
             continue
-        dish_allergens = normalize_allergen_set(dish.allergens or [])
-        if excluded and (dish_allergens & excluded):
-            continue
+        if excluded:
+            if dish.allergens is None:
+                continue
+            dish_allergens = normalize_allergen_set(dish.allergens)
+            if dish_allergens & excluded:
+                continue
         dishes.append(
             {
                 "id": dish.id,
@@ -234,7 +250,7 @@ def get_menu(
                 "veg_type": dish.veg_type,
                 "jain_friendly": dish.jain_friendly,
                 "spice_level": dish.spice_level,
-                "allergens": dish.allergens or [],
+                "allergens": dish.allergens if dish.allergens is not None else None,
                 "price": dish.price,
                 "prep_minutes": dish.prep_minutes,
                 "rating": dish.rating,

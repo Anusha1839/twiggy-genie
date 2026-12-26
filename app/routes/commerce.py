@@ -72,7 +72,6 @@ def get_restaurant_menu(
     db: Session = Depends(get_db),
 ) -> dict:
     """Retrieve a restaurant's menu and dish details."""
-    _ = current_user  # Authenticated access required
     try:
         return commerce.get_menu(
             db=db,
@@ -82,6 +81,7 @@ def get_restaurant_menu(
             eggetarian_only=eggetarian_only,
             max_price=max_price,
             exclude_allergens=exclude_allergens,
+            user=current_user,
         )
     except commerce.CommerceError as exc:
         _raise_http(exc)

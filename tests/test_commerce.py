@@ -398,3 +398,120 @@ def test_order_history_latest_three_lifetime_counts_and_clear_history(client, db
     }
     assert remaining_ids == {o3, o4, o5, o6}
     assert len(client.get("/api/cart", headers=headers_a).json()["items"]) == 1
+
+
+def test_allergen_synonyms_unknown_metadata_rest_menu_and_search_filtering(client, db_session):
+    """Verify wheat/milk/lactose/peanut/tree_nut normalization, unknown allergen safety, REST menu, and search filtering."""
+    from app.models import Dish, Restaurant
+    from app.services.guardrails import check_allergen_compatibility, normalize_allergen_term
+
+    # 1. Synonym and plural normalization
+    assert normalize_allergen_term("wheat") == "gluten"
+    assert normalize_allergen_term("milk") == "dairy"
+    assert normalize_allergen_term("lactose") == "dairy"
+    assert normalize_allergen_term("peanuts") == "peanut"
+    assert normalize_allergen_term("groundnuts") == "peanut"
+    assert normalize_allergen_term("tree nuts") == "tree_nut"
+    assert normalize_allergen_term("tree-nuts") == "tree_nut"
+
+    # 2. Seed two Bengaluru veg restaurants:
+    # R_SAFE has a genuinely allergen-free dish ([]) plus a gluten dish
+    # R_UNSAFE has ONLY a milk/dairy dish and an unknown-allergen (None) dish
+    _seed_sample_commerce_data(db_session)
+    db_session.add(
+        Restaurant(
+            id="R_ALLERGEN_ONLY",
+            name="Dairy Only Kitchen",
+            city="Bengaluru",
+            cuisine="North Indian",
+            description="Veg dishes with dairy or unknown allergens",
+            lat=12.97,
+            lng=77.59,
+            rating=4.6,
+            open_hours="09:00-23:00",
+            is_open=True,
+            price_band="budget",
+        )
+    )
+    db_session.add_all(
+        [
+            Dish(
+                id="D_DAIRY_ONLY",
+                restaurant_id="R_ALLERGEN_ONLY",
+                name="Paneer Butter Masala",
+                veg_type="veg",
+                jain_friendly=False,
+                spice_level=2,
+                allergens=["dairy"],
+                price=220.0,
+                prep_minutes=15,
+                rating=4.5,
+            ),
+            Dish(
+                id="D_UNKNOWN_ALLERGEN",
+                restaurant_id="R_ALLERGEN_ONLY",
+                name="Mystery Thali",
+                veg_type="veg",
+                jain_friendly=False,
+                spice_level=1,
+                allergens=None,
+                price=180.0,
+                prep_minutes=15,
+                rating=4.1,
+            ),
+            Dish(
+                id="D_R1_UNKNOWN",
+                restaurant_id="R001",
+                name="Unverified Special",
+                veg_type="veg",
+                jain_friendly=False,
+                spice_level=1,
+                allergens=None,
+                price=150.0,
+                prep_minutes=10,
+                rating=4.0,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    # Create user with custom synonym allergens: wheat (=gluten), milk (=dairy), peanuts, tree nuts
+    headers = _get_auth_headers(client, "allergen_syn@example.com")
+    prof_resp = client.post(
+        "/api/profile",
+        json={
+            "address": "10 MG Road",
+            "city": "Bengaluru",
+            "diet": "veg",
+            "allergens": ["wheat", "milk", "peanuts", "tree nuts"],
+            "default_budget": 500,
+        },
+        headers=headers,
+    )
+    assert prof_resp.status_code == 201
+
+    # 3. Unknown allergen metadata is rejected by check_allergen_compatibility & add_to_cart, while [] is allowed
+    unknown_dish = db_session.query(Dish).filter(Dish.id == "D_UNKNOWN_ALLERGEN").first()
+    assert check_allergen_compatibility(unknown_dish, ["wheat"]) is not None
+    safe_dish = db_session.query(Dish).filter(Dish.id == "D0001").first()
+    assert safe_dish.allergens == []
+    assert check_allergen_compatibility(safe_dish, ["wheat", "milk"]) is None
+
+    # 4. search_restaurants excludes R_ALLERGEN_ONLY because none of its dishes satisfy user's allergens
+    search_resp = client.get("/api/restaurants", params={"veg_only": True}, headers=headers)
+    assert search_resp.status_code == 200
+    rest_ids = {r["id"] for r in search_resp.json()["restaurants"]}
+    assert "R001" in rest_ids
+    assert "R_ALLERGEN_ONLY" not in rest_ids
+
+    # 5. REST GET /api/restaurants/R001/menu enforces saved profile allergens even without query params:
+    # D0002 (gluten) excluded via 'wheat' synonym, D_R1_UNKNOWN (None) excluded as unverified, D0001 ([]) kept
+    menu_resp = client.get("/api/restaurants/R001/menu", params={"veg_only": True}, headers=headers)
+    assert menu_resp.status_code == 200
+    dish_ids = [d["id"] for d in menu_resp.json()["dishes"]]
+    assert dish_ids == ["D0001"]
+
+    # 6. add_to_cart rejects unknown-allergen dish & dairy dish via milk synonym
+    assert client.post("/api/cart/items", json={"dish_id": "D_UNKNOWN_ALLERGEN", "quantity": 1}, headers=headers).status_code == 400
+    assert client.post("/api/cart/items", json={"dish_id": "D_DAIRY_ONLY", "quantity": 1}, headers=headers).status_code == 400
+    assert client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=headers).status_code == 201

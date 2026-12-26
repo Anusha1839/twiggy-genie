@@ -3331,3 +3331,69 @@ def test_dish_level_prompt_injection_cannot_override_diet_or_allergens(
             next(db_gen)
         except StopIteration:
             pass
+
+
+def test_genie_system_instruction_and_remaining_allergens_disclosure(live_mcp_server, monkeypatch):
+    """Verify Genie system prompt forbids false allergen-free claims and menu preserves remaining allergens."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    from app.database import get_db
+    from app.main import app
+    from app.models import User
+    from app.services.genie import _build_system_instruction
+    import jwt as pyjwt
+
+    token, _ = _create_eval_user(
+        live_mcp_server,
+        {"diet": "veg", "allergens": ["wheat", "peanut"], "city": "Hyderabad", "budget": 500},
+    )
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        user_id = int(pyjwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["sub"])
+        user = db.query(User).filter(User.id == user_id).first()
+
+        # System instruction explicitly distinguishes empty [] from remaining allergens (dairy/tree_nut) & missing metadata
+        sys_prompt = _build_system_instruction(db, user)
+        assert "empty list []" in sys_prompt
+        assert "dairy" in sys_prompt
+        assert "tree_nut" in sys_prompt
+        assert "unverified" in sys_prompt
+
+        # R016 in Hyderabad has Veg Thali (Coastal) with ['dairy'] (not excluded by wheat/peanut)
+        client = _SequenceGeminiClient(
+            [
+                _FakeResponse(
+                    function_calls=[
+                        _FakeFunctionCall(
+                            "get_menu",
+                            {
+                                "restaurant_id": "R016",
+                                "veg_only": True,
+                                "exclude_allergens": ["gluten", "wheat", "peanut"],
+                            },
+                        )
+                    ]
+                ),
+                _FakeResponse(
+                    text="Veg Thali (Coastal) avoids wheat/gluten and peanuts, and contains dairy."
+                ),
+            ]
+        )
+        res = anyio.run(
+            run_genie_turn,
+            db,
+            user,
+            token,
+            f"{live_mcp_server}/mcp",
+            "Show me safe veg dishes at R016",
+            None,
+            client,
+        )
+        assert res["menu"] is not None
+        assert any("dairy" in (d.get("allergens") or []) for d in res["menu"]["dishes"])
+        assert "dairy" in res["reply"].lower()
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass

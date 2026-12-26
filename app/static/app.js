@@ -598,7 +598,9 @@ function renderChatMenuCards(menu) {
 
     const infoEl = document.createElement("div");
     infoEl.className = "chat-card-sub";
-    const allergens = (dish.allergens && dish.allergens.length) ? dish.allergens.join(", ") : "None";
+    const allergens = Array.isArray(dish.allergens)
+      ? (dish.allergens.length ? dish.allergens.join(", ") : "None listed")
+      : "Allergen information unknown";
     infoEl.textContent = `Spice ${dish.spice_level}/5 · Allergens: ${allergens}`;
 
     const feedbackEl = document.createElement("div");

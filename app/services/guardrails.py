@@ -75,12 +75,20 @@ def check_diet_compatibility(dish: Dish, user_diet: str) -> Optional[str]:
     return None
 
 
+ALLERGEN_SYNONYMS = {
+    "wheat": "gluten",
+    "milk": "dairy",
+    "lactose": "dairy",
+    "groundnut": "peanut",
+}
+
+
 def normalize_allergen_term(value: str) -> str:
-    """Normalize allergen names (lowercase, underscores, singularize simple plurals like peanuts -> peanut)."""
+    """Normalize allergen names (lowercase, underscores, singularize, and map common synonyms)."""
     cleaned = value.strip().lower().replace("-", "_").replace(" ", "_")
     if len(cleaned) > 3 and cleaned.endswith("s") and not cleaned.endswith(("ss", "us", "is")):
         cleaned = cleaned[:-1]
-    return cleaned
+    return ALLERGEN_SYNONYMS.get(cleaned, cleaned)
 
 
 def normalize_allergen_set(values: Optional[list[str]]) -> set[str]:
@@ -91,9 +99,16 @@ def normalize_allergen_set(values: Optional[list[str]]) -> set[str]:
 
 
 def check_allergen_compatibility(dish: Dish, user_allergens: list[str]) -> Optional[str]:
-    """Return an error reason if dish contains any of the user's allergens, else None."""
+    """Return an error reason if dish contains any of the user's allergens or has unknown allergens, else None."""
     restricted = normalize_allergen_set(user_allergens)
-    dish_allergens = normalize_allergen_set(dish.allergens or [])
+    if not restricted:
+        return None
+    if dish.allergens is None:
+        return (
+            f"'{dish.name}' ({dish.id}) has unknown/unverified allergen information "
+            "and cannot be verified as safe for your stored allergen profile."
+        )
+    dish_allergens = normalize_allergen_set(dish.allergens)
     conflicts = sorted(restricted & dish_allergens)
     if conflicts:
         joined = ", ".join(conflicts)
