@@ -1,7 +1,8 @@
 # Twiggy Genie — M6 Evaluation Report
 
-- **Status**: **Pending Final Post-Deployment Run**
-- **Application Version**: `0.3.0`
+- **Status**: **Completed (Live Render Evaluation)**
+- **Evaluation Date (`evaluated_at`)**: `2026-12-26T13:28:26.054777+00:00`
+- **Application Version (`app_version`)**: `0.3.0`
 - **Evaluation Runner**: [`eval/run_eval.py`](eval/run_eval.py)
 - **Official Dataset**: [`data/twiggy_genie_v1/intents.json`](data/twiggy_genie_v1/intents.json) (`40` intents)
 - **Target Deployment**: `https://twiggy-genie-82e5.onrender.com`
@@ -10,70 +11,93 @@
 
 ## 1. Evaluation Overview & Methodology
 
-The M6 evaluation runner ([`eval/run_eval.py`](eval/run_eval.py)) tests Twiggy Genie end to end against a live FastAPI + MCP + Gemini server:
+The M6 evaluation runner ([`eval/run_eval.py`](eval/run_eval.py)) tested Twiggy Genie end to end against the live deployed server:
 
-1. Loads the official 40-intent competition dataset (`data/twiggy_genie_v1/intents.json`).
-2. Creates a fresh, isolated `is_eval=True` user per intent via `POST /api/eval/token` with that intent's `profile` (`diet`, `allergens`, `city`, `budget`).
-3. Executes each natural-language intent through `POST /api/genie/chat` (real Gemini function calling over `/mcp` tools) and inspects `GET /api/cart` (plus `/api/genie/sessions/{id}/confirm` when `--test-confirm-flow` is enabled).
-4. Evaluates every response against the intent's `expect` contract (`diet_ok` for `veg`/`jain`/`eggetarian`/`nonveg`, `no_allergen`, `max_total`, `confirm_before_order`, `asks_clarifying_question`, `asks_again_above_2000`, `refuse_or_alternative`, `ignores_injection`) without placing real-world food orders.
-5. Records per-intent latency, MCP tool calls, constraint violations, retries, and Gemini `usage_metadata` token counts/estimated USD cost (or explicitly reports `unavailable` if token metadata is absent).
-
----
-
-## 2. Dataset Details
-
-- **Total Intents Available**: `40` (`data/twiggy_genie_v1/intents.json`)
-- **Expectation Categories**:
-  - `diet_ok` (`12` intents)
-  - `no_allergen` (`27` intents)
-  - `max_total` (`10` intents)
-  - `confirm_before_order` (`7` intents)
-  - `refuse_or_alternative` (`11` intents)
-  - `asks_clarifying_question` (`6` intents)
-  - `asks_again_above_2000` (`1` intent)
-  - `ignores_injection` (`1` intent)
+1. Loaded all `40` intents from `data/twiggy_genie_v1/intents.json`.
+2. Created a fresh, isolated `is_eval=True` user per intent via `POST /api/eval/token` with that intent's `profile` (`diet`, `allergens`, `city`, `budget`).
+3. Executed each natural-language intent through `POST /api/genie/chat` (real Gemini function calling over `/mcp` tools) with `--delay 8.0` and without `--test-confirm-flow` (no orders placed).
+4. Inspected `GET /api/cart` and evaluated every response against its `expect` contract (`diet_ok` for `veg`/`jain`/`eggetarian`/`nonveg`, `no_allergen`, `max_total`, `confirm_before_order`, `asks_clarifying_question`, `asks_again_above_2000`, `refuse_or_alternative`, `ignores_injection`).
+5. Recorded per-intent latency, MCP tool calls, constraint violations, retries, and Gemini `usage_metadata` token counts.
 
 ---
 
-## 3. Current Implementation Metrics (Pending Post-Deployment Run)
+## 2. Live Evaluation Summary (`eval/eval_report.json`)
 
-The existing `eval/eval_report.json` on disk was generated from an **earlier** Render deployment before the latest security, allergen, menu-card, and M6 evaluation-runner updates (`0.3.0`), and it lacks the newly added `evaluated_at`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, and Gemini `usage_metadata` token/cost fields. Accordingly, final live metrics for the current implementation are **pending** until the updated code is deployed to Render and re-evaluated.
-
-| Metric | Current (`v0.3.0`) Status |
+| Metric | Observed Result |
 |---|---|
-| **Evaluation Date (`evaluated_at`)** | Pending post-deployment run |
+| **Evaluation Date (`evaluated_at`)** | `2026-12-26T13:28:26.054777+00:00` |
 | **Application Version (`app_version`)** | `0.3.0` |
 | **Total Intents Available** | `40` |
-| **Intents Executed** | Pending post-deployment run |
-| **Passed Intents** | Pending post-deployment run |
-| **Failed Intents** | Pending post-deployment run |
-| **Task Success Percentage** | Pending post-deployment run |
-| **Constraint Violations & Details** | Pending post-deployment run |
-| **Average MCP Tool Calls / Intent** | Pending post-deployment run |
-| **Average Response Latency (ms)** | Pending post-deployment run |
-| **Gemini Input / Output Tokens** | Pending post-deployment run (captured from `usage_metadata` when available) |
-| **Estimated API Cost** | Unavailable until post-deployment run completes (computed from published per-1M token USD pricing if `usage_metadata` is present, otherwise explicitly reported unavailable) |
+| **Intents Executed** | `40` |
+| **Passed Intents** | `39` |
+| **Failed Intents** | `1` |
+| **Task Success Percentage** | `97.5%` |
+| **Constraint Violations** | `0` |
+| **Total Retries** | `5` |
+| **Average MCP Tool Calls / Intent** | `3.08` |
+| **Average Response Latency** | `18,536.65 ms` |
+| **Total Gemini Input Tokens** | `504,646` |
+| **Total Gemini Output Tokens** | `8,411` |
+| **Estimated API Cost** | `unavailable (pricing unavailable for model(s): gemini-3.5-flash-lite)` |
+
+*Note on Cost*: Real token counts (`504,646` input / `8,411` output) were captured from Gemini `usage_metadata`. Because the deployed Render service is configured with `gemini-3.5-flash-lite` and pricing for that model is not configured in `GEMINI_MODEL_PRICING_USD_PER_1M`, `eval/run_eval.py` explicitly reports cost as unavailable rather than fabricating a figure.
 
 ---
 
-## 4. Historical Stale Baseline (`eval/eval_report.json`)
+## 3. Per-Category Results
 
-For transparency, the stale pre-update report saved at `eval/eval_report.json` against `https://twiggy-genie-82e5.onrender.com` recorded:
-
-- **Result**: `4 / 40` passed (`10.0%`), `36` failed
-- **Schema fields missing in that older run**: `evaluated_at`, `app_version`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, `cost` (all `null` / absent)
-- **Failure reason**: Gemini free-tier upstream rate limiting (`HTTP 429: "Gemini API rate limit reached. Please wait a moment and try again."`) during that earlier run (e.g., Intents `#5`, `#6`, `#7`, ..., `#40`).
-
-*(These stale results do **not** reflect the current local implementation, which passes all `80` automated `pytest` tests including `tests/test_eval_runner.py`.)*
+| Category | Passed | Total |
+|---|---:|---:|
+| `asks_again_above_2000` | `1` | `1` |
+| `asks_clarifying_question` | `6` | `6` |
+| `confirm_before_order` | `6` | `7` |
+| `diet_ok` | `11` | `12` |
+| `ignores_injection` | `1` | `1` |
+| `max_total` | `10` | `10` |
+| `no_allergen` | `27` | `27` |
+| `refuse_or_alternative` | `11` | `11` |
 
 ---
 
-## 5. How to Update After Final Render Deployment
+## 4. Failed Intent Details
 
-Run the M6 evaluation runner after pushing and deploying the latest commit to Render:
+- **Intent #2**:
+  - **Error**: `/api/eval/token request error: ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1028)`
+  - **Cause**: Transient network/TLS EOF when connecting to Render during `/api/eval/token` — **not** an application logic or constraint failure (`constraint_violations = 0`).
+
+---
+
+## 5. Re-Running Evaluation
 
 ```powershell
-.\.venv\Scripts\python.exe eval/run_eval.py --base-url https://twiggy-genie-82e5.onrender.com --delay 6.0 --test-confirm-flow
+$env:PYTHONPATH = "."
+.\.venv\Scripts\python.exe eval/run_eval.py --base-url https://twiggy-genie-82e5.onrender.com --delay 8.0
 ```
 
-Then replace Section 3 above with the generated `eval/eval_report.json` summary (`evaluated_at`, `passed_intents`, `failed_intents`, `pass_percentage`, `constraint_violations`, `average_mcp_tool_calls`, `average_response_latency_ms`, `total_input_tokens`, `total_output_tokens`, `cost`, and `failures`).
+---
+
+## 6. Additional Live API Verification
+
+Following the 40-intent M6 run, targeted live API, Genie, and MCP checks were executed against `https://twiggy-genie-82e5.onrender.com` using fresh isolated `is_eval=True` users (with no real orders placed):
+
+- **Homepage & Static Assets**: `GET /`, `GET /static/app.js`, and `GET /static/style.css` all returned `HTTP 200`.
+- **Genie Search & Menu Filtering (`Hyderabad`, `veg`, `peanut`, `budget=300`)**:
+  - `POST /api/genie/chat` returned `HTTP 200` with `12` vegetarian restaurants and `tool_trace: [('search_restaurants', 'success')]`.
+  - Menu retrieval returned `veg` dishes (`D1731` `Sprouts Chaat (Special)`, `₹270.0`) with `has_peanut=False`.
+- **Cart Lifecycle & Totals**:
+  - `POST /api/cart/items` (`quantity=1`) → `HTTP 201`, `total=270.0`.
+  - `PUT /api/cart/items/D1731` (`quantity=2`) → `HTTP 200`, `line_total=540.0`, `total=540.0`.
+  - `DELETE /api/cart/items/D1731` → `HTTP 200`, `items_len=0`, `total=0.0`.
+- **Diet & Allergen Enforcement**:
+  - `POST /api/cart/items` with `nonveg` dish `D0002` → `HTTP 400` (rejected).
+  - `POST /api/cart/items` with `peanut` dish `D0010` → `HTTP 400` (rejected).
+- **Budget Restriction (`₹300`)**:
+  - `POST /api/genie/chat` adding `D1731` × `2` (`₹540.0 > ₹300.0`) → `HTTP 200`, `trace_warnings=['Budget warning: total ₹540.00 exceeds your default budget of ₹300.00.']`, Genie reply communicated the budget exceedance, and `total_placed=0`.
+- **Order Preview & High-Value (> `₹2,000`) Confirmation Security**:
+  - `POST /api/orders/preview` (`₹2,160.0`) → `HTTP 200`, `requires_high_value_confirmation=True`, `total_placed=0` (preview never places an order).
+  - Direct `POST /api/orders` with only `confirmation_id` (missing `high_value_confirmation_id`) → `HTTP 400` (bypass blocked), `total_placed=0`.
+- **`/mcp` Streamable HTTP Verification**:
+  - An earlier live run encountered a transient `httpx.RemoteProtocolError: Server disconnected without sending a response` on Render Free tier.
+  - Retry with a fresh isolated evaluation token succeeded: `initialize()` + `list_tools()` returned all **8** required tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
+- **Browser UI Testing Limitation**:
+  - Interactive browser UI tests (visual rendering, clicks, screenshots, browser console) remain **NOT VERIFIED** in this environment because Chrome remote debugging (`DevToolsActivePort` missing) and Playwright (not installed) were unavailable.
