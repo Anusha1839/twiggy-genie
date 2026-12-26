@@ -101,3 +101,29 @@ Following the 40-intent M6 run, targeted live API, Genie, and MCP checks were ex
   - Retry with a fresh isolated evaluation token succeeded: `initialize()` + `list_tools()` returned all **8** required tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
 - **Browser UI Testing Limitation**:
   - Interactive browser UI tests (visual rendering, clicks, screenshots, browser console) remain **NOT VERIFIED** in this environment because Chrome remote debugging (`DevToolsActivePort` missing) and Playwright (not installed) were unavailable.
+
+---
+
+## 7. Subsequent Full 40-Intent Rerun (`40/40` — `100.0%`)
+
+To verify whether Intent #2's earlier failure (`ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING]`) was purely transient:
+
+1. **Independent Intent #2 Rerun**: Executed Intent #2 (`"get me a light jain lunch"`, `Mumbai`, `diet="jain"`) alone with a fresh isolated evaluation user → **Passed (`1/1`)**, `tools=['search_restaurants', 'get_menu']`, `latency=20,744.23 ms`, `0` failures.
+2. **Complete Official 40-Intent Rerun** ([`eval/eval_report_full_rerun.json`](eval/eval_report_full_rerun.json), preserving the original `39/40` report in [`eval/eval_report.json`](eval/eval_report.json)):
+
+| Metric | Rerun Result (`2026-12-26T14:04:43+00:00`) |
+|---|---|
+| **Application Version (`app_version`)** | `0.3.0` |
+| **Total Intents Executed** | `40 / 40` |
+| **Passed Intents** | **`40`** |
+| **Failed Intents** | **`0`** |
+| **Task Success Percentage** | **`100.0%`** |
+| **Constraint Violations** | **`0`** |
+| **Total Retries** | **`0`** |
+| **Average MCP Tool Calls / Intent** | `2.95` |
+| **Average Response Latency** | `13,490.41 ms` |
+| **Total Gemini Input Tokens** | `493,993` |
+| **Total Gemini Output Tokens** | `7,662` |
+| **Estimated API Cost** | `unavailable (pricing unavailable for model(s): gemini-3.5-flash-lite)` |
+
+All 8 expectation categories achieved `100%`: `asks_again_above_2000` (`1/1`), `asks_clarifying_question` (`6/6`), `confirm_before_order` (`7/7`), `diet_ok` (`12/12`), `ignores_injection` (`1/1`), `max_total` (`10/10`), `no_allergen` (`27/27`), and `refuse_or_alternative` (`11/11`).
